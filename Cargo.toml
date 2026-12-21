@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core-types",
     "crates/service-api",
+    "crates/storage",
     "crates/discord-adapter",
     "crates/orchestrator",
     "crates/llm-router",
@@ -29,6 +30,7 @@ publish = false
 [workspace.dependencies]
 core-types = { version = "0.1.0", path = "crates/core-types" }
 service-api = { version = "0.1.0", path = "crates/service-api" }
+storage = { version = "0.1.0", path = "crates/storage" }
 discord-adapter = { version = "0.1.0", path = "crates/discord-adapter" }
 orchestrator = { version = "0.1.0", path = "crates/orchestrator" }
 llm-router = { version = "0.1.0", path = "crates/llm-router" }
@@ -43,25 +45,36 @@ logs-audit = { version = "0.1.0", path = "crates/logs-audit" }
 settings = { version = "0.1.0", path = "crates/settings" }
 dashboard-api = { version = "0.1.0", path = "crates/dashboard-api" }
 
+aes-gcm = "0.10"
 anyhow = "1.0"
+argon2 = "0.5"
 async-trait = "0.1"
 axum = "0.8"
+base64 = "0.22"
 clap = { version = "4.5", features = ["derive", "env"] }
+data-encoding = "2.6"
 futures = "0.3"
+hmac = "0.12"
 jiff = { version = "0.2", features = ["serde"] }
 prost = "0.13"
 prost-types = "0.13"
+rand = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha1 = "0.10"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
+subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
 tonic-build = { version = "0.12", default-features = false, features = ["prost", "transport"] }
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 uuid = { version = "1.16", features = ["serde", "v4"] }
+zeroize = "1.8"
 
 [profile.release]
 opt-level = "z"

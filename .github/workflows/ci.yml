@@ -108,6 +108,8 @@ jobs:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - name: Build fleet (x86_64-unknown-linux-musl)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
         run: cargo build --release --target x86_64-unknown-linux-musl -p fleet
       - name: Strip binary and record size
         run: |
@@ -131,6 +133,8 @@ jobs:
       - name: Measure idle RSS in lite profile
         run: |
           chmod +x ./fleet
+          export FLEET_MASTER_KEY="$(openssl rand -base64 32)"
+          export FLEET_DATABASE_URL="sqlite::memory:"
           ./fleet --profile lite --listen 127.0.0.1:18080 > fleet.log 2>&1 &
           PID=$!
           trap "kill $PID 2>/dev/null || true" EXIT

@@ -12,6 +12,7 @@ jiff = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 service-api = { workspace = true }
+storage = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
