@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package fleet.settings.v1;
+
+import "fleet/common/v1/common.proto";
+
+service SettingsService {
+  rpc HealthCheck(fleet.common.v1.HealthCheckRequest) returns (fleet.common.v1.HealthCheckResponse);
+  rpc GetSetting(GetSettingRequest) returns (GetSettingResponse);
+  rpc SetSetting(SetSettingRequest) returns (SetSettingResponse);
+  rpc ListSettings(ListSettingsRequest) returns (ListSettingsResponse);
+}
+
+message GetSettingRequest {
+  string key = 1;
+  string user_id = 2;
+  string server_id = 3;
+  string bot_id = 4;
+}
+
+message GetSettingResponse {
+  string key = 1;
+  string value_json = 2;
+  fleet.common.v1.ScopeType resolved_scope = 3;
+}
+
+message SetSettingRequest {
+  string key = 1;
+  fleet.common.v1.Scope scope = 2;
+  string value_json = 3;
+  string updated_by = 4;
+}
+
+message SetSettingResponse {
+  bool updated = 1;
+  string value_json = 2;
+}
+
+message ListSettingsRequest {
+  string prefix = 1;
+}
+
+message SettingMetadata {
+  string key = 1;
+  string value_type = 2;
+  string default_json = 3;
+  string level = 4;
+  string risk = 5;
+  string title_i18n = 6;
+  string help_i18n = 7;
+}
+
+message ListSettingsResponse {
+  repeated SettingMetadata items = 1;
+}

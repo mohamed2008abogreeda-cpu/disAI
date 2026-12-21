@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package fleet.auth_perms.v1;
+
+import "fleet/common/v1/common.proto";
+
+service AuthPermsService {
+  rpc HealthCheck(fleet.common.v1.HealthCheckRequest) returns (fleet.common.v1.HealthCheckResponse);
+  rpc CheckPermission(CheckPermissionRequest) returns (CheckPermissionResponse);
+  rpc CreateInvite(CreateInviteRequest) returns (CreateInviteResponse);
+}
+
+message CheckPermissionRequest {
+  string account_id = 1;
+  string permission = 2;
+  fleet.common.v1.Scope scope = 3;
+}
+
+message CheckPermissionResponse {
+  bool allowed = 1;
+  string reason = 2;
+}
+
+message CreateInviteRequest {
+  string created_by = 1;
+  repeated string preset_permissions = 2;
+  fleet.common.v1.Scope scope = 3;
+}
+
+message CreateInviteResponse {
+  string invite_id = 1;
+  int64 expires_at_unix = 2;
+}

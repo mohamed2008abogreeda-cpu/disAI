@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: Workspace Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  frontend:
+    name: Frontend Placeholder
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  security:
+    name: Security & Licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends protobuf-compiler
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+      - name: Ensure Cargo.lock exists for audit/deny
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo generate-lockfile
+          fi
+      - name: Check dependencies and licenses (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - name: Audit advisories (cargo-audit)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+      - name: Secret scanning (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-musl:
+    name: Build Static Musl Binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install musl-tools and protobuf compiler
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools protobuf-compiler
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.92.0"
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Build fleet (x86_64-unknown-linux-musl)
+        run: cargo build --release --target x86_64-unknown-linux-musl -p fleet
+      - name: Strip binary and record size
+        run: |
+          strip target/x86_64-unknown-linux-musl/release/fleet
+          ls -lh target/x86_64-unknown-linux-musl/release/fleet
+      - name: Upload fleet binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fleet-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/fleet
+          retention-days: 7
+
+  rss-gate:
+    name: Lite Profile RSS Gate
+    needs: [fmt, clippy, test, frontend, build-musl]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fleet-linux-musl
+      - name: Measure idle RSS in lite profile
+        run: |
+          chmod +x ./fleet
+          ./fleet --profile lite --listen 127.0.0.1:18080 > fleet.log 2>&1 &
+          PID=$!
+          trap "kill $PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18080/healthz > healthz.json; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          curl -sf http://127.0.0.1:18080/healthz > healthz.json
+          curl -sf http://127.0.0.1:18080/metrics > metrics.txt
+          sleep 1
+          RSS_KB=$(ps -o rss= -p "$PID" | tr -d ' ')
+          RSS_MB=$(awk "BEGIN { printf \"%.2f\", $RSS_KB / 1024 }")
+
+          {
+            echo "### Lite Profile RSS Measurement"
+            echo "- Idle RSS: **${RSS_MB} MB** (${RSS_KB} KB)"
+            echo "- Target: < 150.00 MB (153600 KB)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Idle RSS: ${RSS_MB} MB (${RSS_KB} KB)"
+          if [ "$RSS_KB" -ge 153600 ]; then
+            echo "RSS ${RSS_MB} MB exceeded 150 MB target"
+            exit 1
+          fi

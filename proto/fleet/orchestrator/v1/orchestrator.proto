@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package fleet.orchestrator.v1;
+
+import "fleet/common/v1/common.proto";
+
+service OrchestratorService {
+  rpc HealthCheck(fleet.common.v1.HealthCheckRequest) returns (fleet.common.v1.HealthCheckResponse);
+}

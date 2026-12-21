@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package fleet.logs_audit.v1;
+
+import "fleet/common/v1/common.proto";
+
+service LogsAuditService {
+  rpc HealthCheck(fleet.common.v1.HealthCheckRequest) returns (fleet.common.v1.HealthCheckResponse);
+  rpc WriteAuditEvent(WriteAuditEventRequest) returns (WriteAuditEventResponse);
+  rpc RecordTombstone(RecordTombstoneRequest) returns (RecordTombstoneResponse);
+}
+
+message WriteAuditEventRequest {
+  string actor_id = 1;
+  string action = 2;
+  string target = 3;
+  string detail_json = 4;
+}
+
+message WriteAuditEventResponse {
+  string audit_id = 1;
+  int64 created_at_unix = 2;
+}
+
+message RecordTombstoneRequest {
+  string guild_id = 1;
+  string channel_id = 2;
+  string message_id = 3;
+}
+
+message RecordTombstoneResponse {
+  bool purged = 1;
+}

@@ -1,0 +1,18 @@
+# Open Questions and Verification Items
+
+Items marked **[VERIFY]** or left open in `docs/PRD.md` are tracked here so they are checked before relying on them in the corresponding phase.
+
+## From Phase 0
+
+1. **`Cargo.lock` commitment without a local Rust toolchain:** Because no local `cargo` binary is installed on the owner's machine (PRD section 0.7), `Cargo.lock` is generated on-demand in CI during Phase 0 (`cargo generate-lockfile` when absent). Once CI runs, we should decide whether to commit the generated `Cargo.lock` into git (recommended by starter prompt section 2.7) or keep generating it until Phase 1 stabilizes dependencies.
+2. **Project license selection:** `Cargo.toml` currently uses `MIT` as a placeholder (`workspace.package.license`); confirm final license choice (PRD Appendix B).
+
+## Carried forward from `docs/PRD.md` section 14 (`[VERIFY]` / Owner decisions)
+
+3. **Proactive DMs:** Owner undecided; current default is opt-in only with a daily cap and stop button.
+4. **Bot-Hosting.net Free plan limits:** Verify dashboard HTTP port availability, outbound UDP for voice (Phase 7), terms regarding AI bots, and supported deployment API/CLI/GitHub integration.
+5. **Discord E2EE voice (DAVE):** Verify `songbird` support before starting Phase 7.
+6. **Free LLM quotas & Arabic dialect quality:** Measure live Groq / provider headers and Arabic dialect quality in Phase 2 / Phase 8 playground.
+7. **Lite profile RSS target:** Initial CI target is `< 150 MB` idle RSS; tune after the first CI measurement on `fleet` in `lite` profile.
+8. **Google Drive backup credentials:** Document OAuth / service-account setup steps before Phase 4.
+9. **Search providers:** Select and verify at least two free search sources before Phase 5.
