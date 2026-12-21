@@ -395,10 +395,7 @@ impl AuthPermsService {
 
         let valid_pw = verify_password(password.to_owned(), account.password_hash.clone()).await?;
         if !valid_pw {
-            let previous_failures = if account
-                .locked_until_unix
-                .is_some_and(|until| now >= until)
-            {
+            let previous_failures = if account.locked_until_unix.is_some_and(|until| now >= until) {
                 0
             } else {
                 account.failed_login_count
@@ -541,13 +538,8 @@ impl AuthPermsService {
             .revoke_session(account_id, session_id, now_unix())
             .await?;
         if revoked {
-            self.audit(
-                account_id,
-                "auth.logout",
-                session_id,
-                serde_json::json!({}),
-            )
-            .await?;
+            self.audit(account_id, "auth.logout", session_id, serde_json::json!({}))
+                .await?;
         }
         Ok(revoked)
     }
@@ -771,9 +763,8 @@ impl AuthPermsService {
             return Err(AuthError::InvalidInvite);
         }
 
-        let presets: Vec<PresetPermission> =
-            serde_json::from_str(&invite.preset_permissions_json)
-                .map_err(|e| AuthError::Internal(e.to_string()))?;
+        let presets: Vec<PresetPermission> = serde_json::from_str(&invite.preset_permissions_json)
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
 
         for preset in presets {
             let grant = PermissionGrantRecord {
@@ -1085,7 +1076,12 @@ impl AuthPermsService {
 
         for src in source_grants {
             match self
-                .grant_permission(actor_id, target_account_id, &src.permission, src.scope.clone())
+                .grant_permission(
+                    actor_id,
+                    target_account_id,
+                    &src.permission,
+                    src.scope.clone(),
+                )
                 .await
             {
                 Ok(g) => copied.push(g),

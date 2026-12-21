@@ -66,7 +66,10 @@ pub fn build_api_router(state: ApiState) -> Router {
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_handler))
         // Auth & sessions
-        .route("/api/v1/auth/bootstrap-owner", post(bootstrap_owner_handler))
+        .route(
+            "/api/v1/auth/bootstrap-owner",
+            post(bootstrap_owner_handler),
+        )
         .route("/api/v1/auth/login", post(login_handler))
         .route("/api/v1/auth/logout", post(logout_handler))
         .route("/api/v1/auth/logout-all", post(logout_all_handler))
@@ -90,7 +93,10 @@ pub fn build_api_router(state: ApiState) -> Router {
         )
         // Accounts & permissions
         .route("/api/v1/accounts", get(list_accounts_handler))
-        .route("/api/v1/accounts/{account_id}", delete(delete_account_handler))
+        .route(
+            "/api/v1/accounts/{account_id}",
+            delete(delete_account_handler),
+        )
         .route(
             "/api/v1/accounts/{account_id}/demote",
             post(demote_account_handler),
@@ -165,7 +171,10 @@ pub fn build_api_router(state: ApiState) -> Router {
 async fn security_headers(req: Request, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
-    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
     resp
@@ -233,15 +242,19 @@ impl From<AuthError> for ApiError {
 impl From<LogsError> for ApiError {
     fn from(err: LogsError) -> Self {
         match err {
-            LogsError::InvalidRetentionDays(_) => {
-                Self::new(StatusCode::BAD_REQUEST, "invalid_retention_days", err.to_string())
-            }
+            LogsError::InvalidRetentionDays(_) => Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_retention_days",
+                err.to_string(),
+            ),
             LogsError::InvalidArgument(_) => {
                 Self::new(StatusCode::BAD_REQUEST, "invalid_argument", err.to_string())
             }
-            LogsError::Storage(_) => {
-                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", err.to_string())
-            }
+            LogsError::Storage(_) => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                err.to_string(),
+            ),
         }
     }
 }
@@ -258,9 +271,11 @@ impl From<SettingsError> for ApiError {
             | SettingsError::InvalidDefault { .. } => {
                 Self::new(StatusCode::BAD_REQUEST, "invalid_setting", err.to_string())
             }
-            SettingsError::LockPoisoned | SettingsError::Storage(_) => {
-                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", err.to_string())
-            }
+            SettingsError::LockPoisoned | SettingsError::Storage(_) => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                err.to_string(),
+            ),
         }
     }
 }
@@ -312,11 +327,7 @@ async fn authenticate(
             .get(CSRF_HEADER_NAME)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        let matches = bool::from(
-            provided
-                .as_bytes()
-                .ct_eq(ctx.session.csrf_token.as_bytes()),
-        );
+        let matches = bool::from(provided.as_bytes().ct_eq(ctx.session.csrf_token.as_bytes()));
         if !matches {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
@@ -608,7 +619,10 @@ async fn delete_account_handler(
     Path(account_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::DELETE, false).await?;
-    let deleted = state.auth.delete_account(&ctx.account.id, &account_id).await?;
+    let deleted = state
+        .auth
+        .delete_account(&ctx.account.id, &account_id)
+        .await?;
     Ok(Json(json!({ "deleted": deleted })))
 }
 
@@ -618,7 +632,10 @@ async fn demote_account_handler(
     Path(account_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
-    state.auth.demote_account(&ctx.account.id, &account_id).await?;
+    state
+        .auth
+        .demote_account(&ctx.account.id, &account_id)
+        .await?;
     Ok(Json(json!({ "demoted": true })))
 }
 
@@ -670,7 +687,12 @@ async fn create_grant_handler(
     let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
     let grant = state
         .auth
-        .grant_permission(&ctx.account.id, &body.account_id, &body.permission, body.scope)
+        .grant_permission(
+            &ctx.account.id,
+            &body.account_id,
+            &body.permission,
+            body.scope,
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(grant)))
 }
@@ -681,7 +703,10 @@ async fn revoke_grant_handler(
     Path(grant_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::DELETE, false).await?;
-    let res = state.auth.revoke_permission(&ctx.account.id, &grant_id).await?;
+    let res = state
+        .auth
+        .revoke_permission(&ctx.account.id, &grant_id)
+        .await?;
     Ok(Json(res))
 }
 
@@ -804,7 +829,9 @@ async fn reveal_secret_handler(
                 "secret not found",
             )
         })?;
-    let plaintext = state.cipher.decrypt_str(&record.ciphertext, &record.nonce)?;
+    let plaintext = state
+        .cipher
+        .decrypt_str(&record.ciphertext, &record.nonce)?;
     state
         .logs
         .append_audit(
@@ -908,11 +935,12 @@ async fn put_setting_handler(
         .await?;
 
     let raw_json = body.value.to_string();
-    let typed = SettingValue::from_json_for_type(&raw_json, &def.value_type)
-        .map_err(|reason| SettingsError::Validation {
+    let typed = SettingValue::from_json_for_type(&raw_json, &def.value_type).map_err(|reason| {
+        SettingsError::Validation {
             key: key.clone(),
             reason,
-        })?;
+        }
+    })?;
     let record = state
         .settings
         .set_persisted(
@@ -992,7 +1020,9 @@ async fn list_events_handler(
         .auth
         .require_permission(&ctx.account.id, PERM_LOGS_ERRORS, &Scope::Global)
         .await?;
-    Ok(Json(state.logs.list_events(query.limit.unwrap_or(100)).await?))
+    Ok(Json(
+        state.logs.list_events(query.limit.unwrap_or(100)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1041,7 +1071,9 @@ async fn list_errors_handler(
         .auth
         .require_permission(&ctx.account.id, PERM_LOGS_ERRORS, &Scope::Global)
         .await?;
-    Ok(Json(state.logs.list_errors(query.limit.unwrap_or(100)).await?))
+    Ok(Json(
+        state.logs.list_errors(query.limit.unwrap_or(100)).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1093,10 +1125,7 @@ async fn list_usage_handler(
     Query(query): Query<GuildFilterQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
-    let scope = query
-        .guild_id
-        .clone()
-        .map_or(Scope::Global, Scope::Server);
+    let scope = query.guild_id.clone().map_or(Scope::Global, Scope::Server);
     state
         .auth
         .require_permission(&ctx.account.id, PERM_LOGS_STATS, &scope)
@@ -1115,10 +1144,7 @@ async fn view_conversations_handler(
     Query(query): Query<GuildFilterQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
-    let scope = query
-        .guild_id
-        .clone()
-        .map_or(Scope::Global, Scope::Server);
+    let scope = query.guild_id.clone().map_or(Scope::Global, Scope::Server);
     state
         .auth
         .require_permission(&ctx.account.id, PERM_LOGS_CONVERSATIONS, &scope)
@@ -1190,10 +1216,7 @@ async fn list_tombstones_handler(
     Query(query): Query<GuildFilterQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
-    let scope = query
-        .guild_id
-        .clone()
-        .map_or(Scope::Global, Scope::Server);
+    let scope = query.guild_id.clone().map_or(Scope::Global, Scope::Server);
     let allowed = state
         .auth
         .check_permission(&ctx.account.id, PERM_LOGS_ERRORS, &scope)

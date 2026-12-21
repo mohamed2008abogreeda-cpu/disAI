@@ -16,3 +16,7 @@ Items marked **[VERIFY]** or left open in `docs/PRD.md` are tracked here so they
 7. **Lite profile RSS target:** Initial CI target is `< 150 MB` idle RSS; tune after the first CI measurement on `fleet` in `lite` profile.
 8. **Google Drive backup credentials:** Document OAuth / service-account setup steps before Phase 4.
 9. **Search providers:** Select and verify at least two free search sources before Phase 5.
+
+## From Phase 1
+
+10. **`RUSTSEC-2026-0459` (`CVE-2026-119375`) in bundled SQLite:** `sqlx-sqlite 0.8.6` pins `libsqlite3-sys = "^0.30.1"` (SQLite `< 3.54.0`). The vulnerability requires opening an attacker-crafted local `.db` + `-wal` file pair with mismatched page sizes, which Bot Fleet does not do. It is temporarily ignored in `deny.toml` and `ci.yml` (`cargo audit`) until `sqlx` supports `libsqlite3-sys >= 0.39.0`.

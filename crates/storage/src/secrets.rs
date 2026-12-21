@@ -62,11 +62,10 @@ impl SecretCipher {
     /// Constructs a cipher from a base64-encoded 32-byte key.
     pub fn from_base64(encoded: &str) -> Result<Self, StorageError> {
         let trimmed = encoded.trim();
-        let decoded = Zeroizing::new(
-            STANDARD
-                .decode(trimmed)
-                .map_err(|_| StorageError::InvalidMasterKey("invalid base64 encoding".to_owned()))?,
-        );
+        let decoded =
+            Zeroizing::new(STANDARD.decode(trimmed).map_err(|_| {
+                StorageError::InvalidMasterKey("invalid base64 encoding".to_owned())
+            })?);
         if decoded.len() != MASTER_KEY_LEN {
             return Err(StorageError::InvalidMasterKey(format!(
                 "expected {MASTER_KEY_LEN} decoded bytes, got {}",

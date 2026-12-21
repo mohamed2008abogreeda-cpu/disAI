@@ -20,3 +20,4 @@ Phase 1 requires persistent storage for accounts, sessions, invites, permission 
 
 - Adding a PostgreSQL implementation later requires only a new `StoragePort` backend inside `crates/storage`.
 - Static `x86_64-unknown-linux-musl` builds remain pure and self-contained via `sqlx`'s bundled SQLite.
+- `RUSTSEC-2026-0459` (`CVE-2026-119375`) is temporarily ignored in `deny.toml` and `ci.yml` because `sqlx-sqlite 0.8.6` locks `libsqlite3-sys = "^0.30.1"` and Bot Fleet never opens untrusted external `.db`/`-wal` file pairs. Revisit once `sqlx` supports `libsqlite3-sys >= 0.39.0`.

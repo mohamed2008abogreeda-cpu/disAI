@@ -88,8 +88,7 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     let temp_tok = login1["session_token"].as_str().unwrap();
 
     // Protected route must be blocked until owner enables mandatory TOTP.
-    let (status, _) =
-        send_json(&app, Method::GET, "/api/v1/secrets", Some(temp_tok), None).await;
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/secrets", Some(temp_tok), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // Enroll + confirm TOTP.
@@ -214,8 +213,7 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     assert_eq!(status, StatusCode::OK);
     let guest_tok = guest_login["session_token"].as_str().unwrap();
 
-    let (status, _) =
-        send_json(&app, Method::GET, "/api/v1/secrets", Some(guest_tok), None).await;
+    let (status, _) = send_json(&app, Method::GET, "/api/v1/secrets", Some(guest_tok), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send_json(
         &app,
@@ -228,8 +226,14 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // 6. Audit log contains secret, setting, invite, and login events — and no plaintext secret!
-    let (status, audit_rows) =
-        send_json(&app, Method::GET, "/api/v1/audit?limit=50", Some(token), None).await;
+    let (status, audit_rows) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/audit?limit=50",
+        Some(token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let audit_str = audit_rows.to_string();
     assert!(audit_str.contains("secret.write"));

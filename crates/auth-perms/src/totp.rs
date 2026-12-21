@@ -73,11 +73,11 @@ pub fn verify_code(secret_base32: &str, code: &str, unix_secs: u64, window: i64)
 }
 
 fn decode_secret(secret_base32: &str) -> Option<Zeroizing<Vec<u8>>> {
-    let cleaned = secret_base32
-        .trim()
-        .replace(' ', "")
-        .to_ascii_uppercase();
-    BASE32_NOPAD.decode(cleaned.as_bytes()).ok().map(Zeroizing::new)
+    let cleaned = secret_base32.trim().replace(' ', "").to_ascii_uppercase();
+    BASE32_NOPAD
+        .decode(cleaned.as_bytes())
+        .ok()
+        .map(Zeroizing::new)
 }
 
 fn hotp(secret: &[u8], counter: u64) -> Option<String> {

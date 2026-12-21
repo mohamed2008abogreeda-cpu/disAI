@@ -89,7 +89,7 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - run: cargo audit
+      - run: cargo audit --ignore RUSTSEC-2026-0459
       - name: Secret scanning (gitleaks)
         uses: gitleaks/gitleaks-action@v2
         env:

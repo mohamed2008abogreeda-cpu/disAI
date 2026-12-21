@@ -36,7 +36,13 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
 
     // Before TOTP enrollment, owner login yields a restricted session.
     let initial = svc
-        .login("foggy", "strong-owner-pass-123", None, "desktop", Some(1000))
+        .login(
+            "foggy",
+            "strong-owner-pass-123",
+            None,
+            "desktop",
+            Some(1000),
+        )
         .await
         .unwrap();
     assert!(initial.totp_enrollment_required);
@@ -49,7 +55,9 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
     // Enroll and confirm TOTP.
     let enrollment = svc.enroll_totp(&owner.id).await.unwrap();
     let code = totp::generate_code(&enrollment.secret_base32, 1000).unwrap();
-    svc.confirm_totp(&owner.id, &code, Some(1000)).await.unwrap();
+    svc.confirm_totp(&owner.id, &code, Some(1000))
+        .await
+        .unwrap();
 
     // Old pre-enrollment session must be revoked.
     assert!(matches!(
@@ -60,8 +68,14 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
 
     // Login without TOTP fails.
     assert!(matches!(
-        svc.login("foggy", "strong-owner-pass-123", None, "desktop", Some(1000))
-            .await,
+        svc.login(
+            "foggy",
+            "strong-owner-pass-123",
+            None,
+            "desktop",
+            Some(1000)
+        )
+        .await,
         Err(AuthError::InvalidTotp)
     ));
 
@@ -87,7 +101,10 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
 #[tokio::test]
 async fn login_lockout_and_session_logout_all() {
     let (storage, svc) = setup(true).await;
-    let owner = svc.bootstrap_owner("owner", "valid-pass-123").await.unwrap();
+    let owner = svc
+        .bootstrap_owner("owner", "valid-pass-123")
+        .await
+        .unwrap();
 
     let t0 = 10_000;
     for attempt in 1..5 {
@@ -110,13 +127,7 @@ async fn login_lockout_and_session_logout_all() {
 
     // After lockout window expires, login succeeds across two devices.
     let s1 = svc
-        .login(
-            "owner",
-            "valid-pass-123",
-            None,
-            "laptop",
-            Some(t0 + 906),
-        )
+        .login("owner", "valid-pass-123", None, "laptop", Some(t0 + 906))
         .await
         .unwrap();
     let s2 = svc
@@ -150,7 +161,10 @@ async fn login_lockout_and_session_logout_all() {
 #[tokio::test]
 async fn invites_are_single_use_hashed_and_expire_after_48h() {
     let (storage, svc) = setup(true).await;
-    let owner = svc.bootstrap_owner("owner", "valid-pass-123").await.unwrap();
+    let owner = svc
+        .bootstrap_owner("owner", "valid-pass-123")
+        .await
+        .unwrap();
 
     let t0 = 1_000_000;
     let invite = svc
@@ -174,7 +188,10 @@ async fn invites_are_single_use_hashed_and_expire_after_48h() {
         .is_none());
 
     // Expired invite is rejected.
-    let expired_invite = svc.create_invite(&owner.id, vec![], Some(t0)).await.unwrap();
+    let expired_invite = svc
+        .create_invite(&owner.id, vec![], Some(t0))
+        .await
+        .unwrap();
     assert!(matches!(
         svc.accept_invite(
             &expired_invite.token,
@@ -207,8 +224,14 @@ async fn invites_are_single_use_hashed_and_expire_after_48h() {
 #[tokio::test]
 async fn password_reset_link_is_single_use_and_revokes_sessions() {
     let (_storage, svc) = setup(true).await;
-    let owner = svc.bootstrap_owner("owner", "valid-pass-123").await.unwrap();
-    let inv = svc.create_invite(&owner.id, vec![], Some(100)).await.unwrap();
+    let owner = svc
+        .bootstrap_owner("owner", "valid-pass-123")
+        .await
+        .unwrap();
+    let inv = svc
+        .create_invite(&owner.id, vec![], Some(100))
+        .await
+        .unwrap();
     let user = svc
         .accept_invite(&inv.token, "member", "old-pass-123", Some(105))
         .await
@@ -250,7 +273,10 @@ async fn password_reset_link_is_single_use_and_revokes_sessions() {
 #[tokio::test]
 async fn permission_matrix_delegation_copy_non_cascading_revoke_and_owner_protection() {
     let (_storage, svc) = setup(true).await;
-    let owner = svc.bootstrap_owner("owner", "owner-pass-123").await.unwrap();
+    let owner = svc
+        .bootstrap_owner("owner", "owner-pass-123")
+        .await
+        .unwrap();
 
     let mk_user = |name: &'static str| {
         let svc = svc.clone();
@@ -273,7 +299,12 @@ async fn permission_matrix_delegation_copy_non_cascading_revoke_and_owner_protec
     //   - bot.view globally
     //   - persona.edit on server s1 only
     let grantor_perm_grant = svc
-        .grant_permission(&owner.id, &grantor.id, PERM_PERMISSIONS_GRANT, Scope::Global)
+        .grant_permission(
+            &owner.id,
+            &grantor.id,
+            PERM_PERMISSIONS_GRANT,
+            Scope::Global,
+        )
         .await
         .unwrap();
     svc.grant_permission(&owner.id, &grantor.id, "bot.view", Scope::Global)
@@ -292,7 +323,12 @@ async fn permission_matrix_delegation_copy_non_cascading_revoke_and_owner_protec
     let matrix: Vec<(&str, &str, Scope, bool)> = vec![
         // Owner can do anything in any scope.
         (&owner.id, "bot.view", Scope::Global, true),
-        (&owner.id, PERM_LOGS_CONVERSATIONS, Scope::Server("s9".to_owned()), true),
+        (
+            &owner.id,
+            PERM_LOGS_CONVERSATIONS,
+            Scope::Server("s9".to_owned()),
+            true,
+        ),
         (&owner.id, PERM_PERMISSIONS_GRANT, Scope::Global, true),
         (&owner.id, "secrets.manage", Scope::Global, true),
         // Unprivileged is denied by default everywhere.
@@ -330,9 +366,14 @@ async fn permission_matrix_delegation_copy_non_cascading_revoke_and_owner_protec
 
     // Delegation rules:
     // Allowed: grantor grants bot.view on bot b1 and persona.edit on s1.
-    svc.grant_permission(&grantor.id, &bob.id, "bot.view", Scope::Bot("b1".to_owned()))
-        .await
-        .unwrap();
+    svc.grant_permission(
+        &grantor.id,
+        &bob.id,
+        "bot.view",
+        Scope::Bot("b1".to_owned()),
+    )
+    .await
+    .unwrap();
     svc.grant_permission(
         &grantor.id,
         &bob.id,

@@ -352,8 +352,8 @@ async fn main() -> anyhow::Result<()> {
     let service_count = state.services.len();
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let retention_task = Arc::clone(&state.logs)
-        .spawn_retention_job(Duration::from_secs(3600), shutdown_rx);
+    let retention_task =
+        Arc::clone(&state.logs).spawn_retention_job(Duration::from_secs(3600), shutdown_rx);
 
     let app = build_router(state);
     let listener = TcpListener::bind(cli.listen)

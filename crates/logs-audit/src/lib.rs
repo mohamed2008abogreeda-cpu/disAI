@@ -329,8 +329,14 @@ impl LogsAuditService {
             "retention_days": retention_days,
         })
         .to_string();
-        self.append_audit(updated_by, "server.retention.update", guild_id, &detail, &[])
-            .await?;
+        self.append_audit(
+            updated_by,
+            "server.retention.update",
+            guild_id,
+            &detail,
+            &[],
+        )
+        .await?;
 
         Ok(record)
     }

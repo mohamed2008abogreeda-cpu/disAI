@@ -15,10 +15,8 @@ use crate::{
     UsageCounterRecord,
 };
 
-const MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_phase1",
-    include_str!("../migrations/0001_phase1.sql"),
-)];
+const MIGRATIONS: &[(&str, &str)] =
+    &[("0001_phase1", include_str!("../migrations/0001_phase1.sql"))];
 
 /// SQLite-backed storage implementation (WAL mode, bundled SQLite).
 #[derive(Clone)]
@@ -84,12 +82,11 @@ impl SqliteStorage {
         .map_err(|e| StorageError::Database(e.to_string()))?;
 
         for (version, sql) in MIGRATIONS {
-            let existing =
-                sqlx::query("SELECT version FROM schema_migrations WHERE version = ?1")
-                    .bind(*version)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(|e| StorageError::Database(e.to_string()))?;
+            let existing = sqlx::query("SELECT version FROM schema_migrations WHERE version = ?1")
+                .bind(*version)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| StorageError::Database(e.to_string()))?;
             if existing.is_some() {
                 continue;
             }
@@ -138,9 +135,14 @@ fn decode_account(row: &sqlx::sqlite::SqliteRow) -> Result<AccountRecord, Storag
         username: row.try_get("username").map_err(map_sqlx_err)?,
         password_hash: row.try_get("password_hash").map_err(map_sqlx_err)?,
         discord_link: row.try_get("discord_link").map_err(map_sqlx_err)?,
-        totp_secret_ciphertext: row.try_get("totp_secret_ciphertext").map_err(map_sqlx_err)?,
+        totp_secret_ciphertext: row
+            .try_get("totp_secret_ciphertext")
+            .map_err(map_sqlx_err)?,
         totp_secret_nonce: row.try_get("totp_secret_nonce").map_err(map_sqlx_err)?,
-        totp_enabled: row.try_get::<i64, _>("totp_enabled").map_err(map_sqlx_err)? != 0,
+        totp_enabled: row
+            .try_get::<i64, _>("totp_enabled")
+            .map_err(map_sqlx_err)?
+            != 0,
         is_owner: row.try_get::<i64, _>("is_owner").map_err(map_sqlx_err)? != 0,
         status: row.try_get("status").map_err(map_sqlx_err)?,
         failed_login_count: row.try_get("failed_login_count").map_err(map_sqlx_err)?,
@@ -156,7 +158,10 @@ fn decode_session(row: &sqlx::sqlite::SqliteRow) -> Result<SessionRecord, Storag
         token_hash: row.try_get("token_hash").map_err(map_sqlx_err)?,
         csrf_token: row.try_get("csrf_token").map_err(map_sqlx_err)?,
         device_label: row.try_get("device_label").map_err(map_sqlx_err)?,
-        totp_verified: row.try_get::<i64, _>("totp_verified").map_err(map_sqlx_err)? != 0,
+        totp_verified: row
+            .try_get::<i64, _>("totp_verified")
+            .map_err(map_sqlx_err)?
+            != 0,
         created_at_unix: row.try_get("created_at_unix").map_err(map_sqlx_err)?,
         last_seen_at_unix: row.try_get("last_seen_at_unix").map_err(map_sqlx_err)?,
         expires_at_unix: row.try_get("expires_at_unix").map_err(map_sqlx_err)?,
@@ -237,9 +242,9 @@ impl StoragePort for SqliteStorage {
     async fn has_owner_account(&self) -> Result<bool, StorageError> {
         let row =
             sqlx::query("SELECT EXISTS(SELECT 1 FROM account WHERE is_owner = 1) AS has_owner")
-            .fetch_one(&self.pool)
-            .await
-            .map_err(map_sqlx_err)?;
+                .fetch_one(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
         Ok(row.try_get::<i64, _>("has_owner").map_err(map_sqlx_err)? != 0)
     }
 
@@ -498,10 +503,10 @@ impl StoragePort for SqliteStorage {
     async fn delete_expired_invites(&self, now_unix: i64) -> Result<u64, StorageError> {
         let res =
             sqlx::query("DELETE FROM invite WHERE expires_at_unix <= ?1 AND used_at_unix IS NULL")
-            .bind(now_unix)
-            .execute(&self.pool)
-            .await
-            .map_err(map_sqlx_err)?;
+                .bind(now_unix)
+                .execute(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
         Ok(res.rows_affected())
     }
 
@@ -701,9 +706,9 @@ impl StoragePort for SqliteStorage {
         let rows = sqlx::query(
             "SELECT id, name, created_by, updated_at_unix FROM secret ORDER BY name ASC",
         )
-            .fetch_all(&self.pool)
-            .await
-            .map_err(map_sqlx_err)?;
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(SecretMetadata {
@@ -810,15 +815,13 @@ impl StoragePort for SqliteStorage {
         key_filter: Option<&str>,
     ) -> Result<Vec<SettingHistoryRecord>, StorageError> {
         let rows = match key_filter {
-            Some(key) => {
-                sqlx::query(
-                    "SELECT * FROM setting_history WHERE key = ?1 ORDER BY updated_at_unix ASC",
-                )
-                .bind(key)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(map_sqlx_err)?
-            }
+            Some(key) => sqlx::query(
+                "SELECT * FROM setting_history WHERE key = ?1 ORDER BY updated_at_unix ASC",
+            )
+            .bind(key)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?,
             None => sqlx::query("SELECT * FROM setting_history ORDER BY updated_at_unix ASC")
                 .fetch_all(&self.pool)
                 .await
@@ -920,13 +923,12 @@ impl StoragePort for SqliteStorage {
 
     async fn list_event_logs(&self, limit: i64) -> Result<Vec<EventLogRecord>, StorageError> {
         let clamped = if limit <= 0 { 100 } else { limit.min(500) };
-        let rows = sqlx::query(
-            "SELECT * FROM event_log ORDER BY created_at_unix DESC, id DESC LIMIT ?1",
-        )
-        .bind(clamped)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
+        let rows =
+            sqlx::query("SELECT * FROM event_log ORDER BY created_at_unix DESC, id DESC LIMIT ?1")
+                .bind(clamped)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(EventLogRecord {
@@ -965,13 +967,12 @@ impl StoragePort for SqliteStorage {
 
     async fn list_error_logs(&self, limit: i64) -> Result<Vec<ErrorLogRecord>, StorageError> {
         let clamped = if limit <= 0 { 100 } else { limit.min(500) };
-        let rows = sqlx::query(
-            "SELECT * FROM error_log ORDER BY created_at_unix DESC, id DESC LIMIT ?1",
-        )
-        .bind(clamped)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
+        let rows =
+            sqlx::query("SELECT * FROM error_log ORDER BY created_at_unix DESC, id DESC LIMIT ?1")
+                .bind(clamped)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(ErrorLogRecord {
@@ -1295,7 +1296,10 @@ mod tests {
             .await;
         assert!(delete_res.is_err());
 
-        let rows = storage.list_audit_events(&AuditQuery::default()).await.unwrap();
+        let rows = storage
+            .list_audit_events(&AuditQuery::default())
+            .await
+            .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].action, "test.action");
     }
