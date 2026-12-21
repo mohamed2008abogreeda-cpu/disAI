@@ -4,8 +4,8 @@
 //! and live-reload notifications (PRD section 7.13).
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use core_types::{RiskLevel, Scope, ScopeKind, ServiceDescriptor, ServiceHealth, ServiceState};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use service_api::{
     GetSettingReq, GetSettingRes, HealthBackend, ServiceError, SetSettingReq, SetSettingRes,
@@ -178,7 +178,7 @@ pub struct SettingChangeRecord {
     pub previous_value: Option<SettingValue>,
     pub new_value: Option<SettingValue>,
     pub updated_by: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 /// Consistent read-only snapshot broadcast over the live-reload watch channel.
@@ -352,11 +352,12 @@ impl SettingsRegistry {
             });
         }
 
-        validate_value(key, &def.value_type, &value)
-            .map_err(|reason| SettingsError::Validation {
+        validate_value(key, &def.value_type, &value).map_err(|reason| {
+            SettingsError::Validation {
                 key: key.to_owned(),
                 reason,
-            })?;
+            }
+        })?;
 
         let map_key = (key.to_owned(), scope.clone());
         let previous_value = guard.overrides.insert(map_key, value.clone());
@@ -367,7 +368,7 @@ impl SettingsRegistry {
             previous_value,
             new_value: Some(value),
             updated_by: updated_by.into(),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
         guard.history.push(record.clone());
         guard.revision += 1;
@@ -406,7 +407,7 @@ impl SettingsRegistry {
             previous_value: Some(previous),
             new_value: None,
             updated_by: updated_by.into(),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         };
         guard.history.push(record.clone());
         guard.revision += 1;
@@ -434,7 +435,10 @@ impl SettingsRegistry {
     }
 
     /// Returns the change history, optionally filtered by setting key.
-    pub fn history(&self, key_filter: Option<&str>) -> Result<Vec<SettingChangeRecord>, SettingsError> {
+    pub fn history(
+        &self,
+        key_filter: Option<&str>,
+    ) -> Result<Vec<SettingChangeRecord>, SettingsError> {
         let guard = self.state.read().map_err(|_| SettingsError::LockPoisoned)?;
         let records = guard
             .history
@@ -473,11 +477,7 @@ fn build_snapshot(inner: &RegistryInner) -> SettingsSnapshot {
     }
 }
 
-fn validate_value(
-    _key: &str,
-    ty: &SettingType,
-    value: &SettingValue,
-) -> Result<(), String> {
+fn validate_value(_key: &str, ty: &SettingType, value: &SettingValue) -> Result<(), String> {
     match (ty, value) {
         (SettingType::Bool, SettingValue::Bool(_)) => Ok(()),
         (SettingType::Int { min, max }, SettingValue::Int(v)) => {
@@ -784,7 +784,12 @@ mod tests {
 
         // 2. Global overrides default
         registry
-            .set(key, Scope::Global, SettingValue::String("msa".to_owned()), "owner")
+            .set(
+                key,
+                Scope::Global,
+                SettingValue::String("msa".to_owned()),
+                "owner",
+            )
             .unwrap();
         let r1 = registry.resolve(key, &full_lookup).unwrap();
         assert_eq!(r1.value, SettingValue::String("msa".to_owned()));
@@ -912,7 +917,10 @@ mod tests {
         let snap = rx.borrow();
         assert!(snap.revision > initial_rev);
         let resolved = snap
-            .resolve("orchestrator.bot_to_bot.max_turns", &SettingLookup::default())
+            .resolve(
+                "orchestrator.bot_to_bot.max_turns",
+                &SettingLookup::default(),
+            )
             .unwrap();
         assert_eq!(resolved.value, SettingValue::Int(3));
     }

@@ -47,8 +47,7 @@ struct HealthzPayload {
 
 async fn init_state(profile: ProfileMode) -> anyhow::Result<AppState> {
     let registry = Arc::new(
-        SettingsRegistry::with_core_defaults()
-            .context("failed to initialize settings registry")?,
+        SettingsRegistry::with_core_defaults().context("failed to initialize settings registry")?,
     );
     registry
         .set(
@@ -74,7 +73,9 @@ async fn init_state(profile: ProfileMode) -> anyhow::Result<AppState> {
         Arc::new(InProcessServiceClient::new(Arc::new(
             llm_router::stub_backend(),
         ))),
-        Arc::new(InProcessServiceClient::new(Arc::new(memory::stub_backend()))),
+        Arc::new(InProcessServiceClient::new(
+            Arc::new(memory::stub_backend()),
+        )),
         Arc::new(InProcessServiceClient::new(Arc::new(
             persona::stub_backend(),
         ))),
@@ -343,7 +344,10 @@ mod tests {
             .await
             .unwrap();
         let mut metrics_buf = String::new();
-        metrics_stream.read_to_string(&mut metrics_buf).await.unwrap();
+        metrics_stream
+            .read_to_string(&mut metrics_buf)
+            .await
+            .unwrap();
         assert!(metrics_buf.starts_with("HTTP/1.1 200 OK"));
         assert!(metrics_buf.contains("fleet_services_healthy{profile=\"lite\"} 13"));
 

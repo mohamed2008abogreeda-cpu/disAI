@@ -336,10 +336,9 @@ impl GrpcSettingsClient {
     #[must_use]
     pub fn from_channel(channel: Channel) -> Self {
         Self {
-            inner:
-                proto::fleet::settings::v1::settings_service_client::SettingsServiceClient::new(
-                    channel,
-                ),
+            inner: proto::fleet::settings::v1::settings_service_client::SettingsServiceClient::new(
+                channel,
+            ),
         }
     }
 }
