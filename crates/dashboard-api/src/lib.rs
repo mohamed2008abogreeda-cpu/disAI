@@ -1,4 +1,4 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 //! Phase 1 HTTP/JSON API surface (`axum`) with OpenAPI 3.1 description.
 //!
@@ -20,7 +20,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use core_types::{Scope, ServiceDescriptor};
 use jiff::Timestamp;
-use logs_audit::{LogsAuditService, LogsError, NewConversationEntry};
+use logs_audit::{LogsAuditService, LogsError, NewConversationEntry, NewErrorEntry, NewEventEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use service_api::StaticHealthBackend;
@@ -1049,12 +1049,14 @@ async fn record_event_handler(
     let entry = state
         .logs
         .record_event(
-            &body.service,
-            &body.level,
-            &body.message,
-            &body.detail.to_string(),
-            body.source_guild_id,
-            body.source_user_id,
+            NewEventEntry {
+                service: body.service,
+                level: body.level,
+                message: body.message,
+                detail_json: body.detail.to_string(),
+                source_guild_id: body.source_guild_id,
+                source_user_id: body.source_user_id,
+            },
             &[],
         )
         .await?;
@@ -1100,12 +1102,14 @@ async fn record_error_handler(
     let entry = state
         .logs
         .record_error(
-            &body.service,
-            &body.error_code,
-            &body.message,
-            &body.detail.to_string(),
-            body.source_guild_id,
-            body.source_user_id,
+            NewErrorEntry {
+                service: body.service,
+                error_code: body.error_code,
+                message: body.message,
+                detail_json: body.detail.to_string(),
+                source_guild_id: body.source_guild_id,
+                source_user_id: body.source_user_id,
+            },
             &[],
         )
         .await?;

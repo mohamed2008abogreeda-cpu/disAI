@@ -1,4 +1,4 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 //! Append-only audit trail, structured event/error logs, conversation viewer
 //! support, tombstones, and retention enforcement (PRD section 7.11).
@@ -58,6 +58,28 @@ pub struct RetentionReport {
     pub guilds_scanned: usize,
     pub messages_purged: u64,
     pub run_at_unix: i64,
+}
+
+/// Input payload for recording a structured event log entry.
+#[derive(Debug, Clone)]
+pub struct NewEventEntry {
+    pub service: String,
+    pub level: String,
+    pub message: String,
+    pub detail_json: String,
+    pub source_guild_id: Option<String>,
+    pub source_user_id: Option<String>,
+}
+
+/// Input payload for recording a structured error log entry.
+#[derive(Debug, Clone)]
+pub struct NewErrorEntry {
+    pub service: String,
+    pub error_code: String,
+    pub message: String,
+    pub detail_json: String,
+    pub source_guild_id: Option<String>,
+    pub source_user_id: Option<String>,
 }
 
 /// Input payload for recording a bot-directed conversation log entry (invariant I-12).
@@ -132,25 +154,19 @@ impl LogsAuditService {
     }
 
     /// Records a structured event log entry with secret redaction (invariant I-5).
-    #[allow(clippy::too_many_arguments)]
     pub async fn record_event(
         &self,
-        service: &str,
-        level: &str,
-        message: &str,
-        detail_json: &str,
-        source_guild_id: Option<String>,
-        source_user_id: Option<String>,
+        input: NewEventEntry,
         secrets_to_redact: &[&str],
     ) -> Result<EventLogRecord, LogsError> {
         let entry = EventLogRecord {
             id: Uuid::new_v4().to_string(),
-            service: service.to_owned(),
-            level: level.to_owned(),
-            message: redact_secrets(message, secrets_to_redact),
-            detail_json: redact_secrets(detail_json, secrets_to_redact),
-            source_guild_id,
-            source_user_id,
+            service: input.service,
+            level: input.level,
+            message: redact_secrets(&input.message, secrets_to_redact),
+            detail_json: redact_secrets(&input.detail_json, secrets_to_redact),
+            source_guild_id: input.source_guild_id,
+            source_user_id: input.source_user_id,
             created_at_unix: now_unix(),
         };
         self.storage.insert_event_log(&entry).await?;
@@ -163,25 +179,19 @@ impl LogsAuditService {
     }
 
     /// Records a structured error log entry with secret redaction (invariant I-5).
-    #[allow(clippy::too_many_arguments)]
     pub async fn record_error(
         &self,
-        service: &str,
-        error_code: &str,
-        message: &str,
-        detail_json: &str,
-        source_guild_id: Option<String>,
-        source_user_id: Option<String>,
+        input: NewErrorEntry,
         secrets_to_redact: &[&str],
     ) -> Result<ErrorLogRecord, LogsError> {
         let entry = ErrorLogRecord {
             id: Uuid::new_v4().to_string(),
-            service: service.to_owned(),
-            error_code: error_code.to_owned(),
-            message: redact_secrets(message, secrets_to_redact),
-            detail_json: redact_secrets(detail_json, secrets_to_redact),
-            source_guild_id,
-            source_user_id,
+            service: input.service,
+            error_code: input.error_code,
+            message: redact_secrets(&input.message, secrets_to_redact),
+            detail_json: redact_secrets(&input.detail_json, secrets_to_redact),
+            source_guild_id: input.source_guild_id,
+            source_user_id: input.source_user_id,
             created_at_unix: now_unix(),
         };
         self.storage.insert_error_log(&entry).await?;
@@ -568,12 +578,14 @@ mod tests {
 
         let err = svc
             .record_error(
-                "llm-router",
-                "E_AUTH",
-                "failed with key fake-key-xyz",
-                "{\"token\":\"fake-key-xyz\"}",
-                None,
-                None,
+                NewErrorEntry {
+                    service: "llm-router".to_owned(),
+                    error_code: "E_AUTH".to_owned(),
+                    message: "failed with key fake-key-xyz".to_owned(),
+                    detail_json: "{\"token\":\"fake-key-xyz\"}".to_owned(),
+                    source_guild_id: None,
+                    source_user_id: None,
+                },
                 &["fake-key-xyz"],
             )
             .await

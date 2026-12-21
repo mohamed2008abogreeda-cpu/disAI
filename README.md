@@ -2,7 +2,8 @@
 
 Multi-bot AI Discord platform built in Rust with a modular service architecture (`all-in-one` mode for low-memory hosts and `split` gRPC mode for scaling).
 
-Full specification: [docs/PRD.md](docs/PRD.md)
+Full specification: [docs/PRD.md](docs/PRD.md)  
+Binding quality bar: [docs/ENGINEERING.md](docs/ENGINEERING.md)
 
 ## Repository Layout
 
