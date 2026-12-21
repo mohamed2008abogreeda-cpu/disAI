@@ -252,7 +252,7 @@ async fn password_reset_link_is_single_use_and_revokes_sessions() {
 
     // Reuse fails, old session revoked, old password rejected, new password accepted.
     assert!(matches!(
-        svc.accept_password_reset(&reset.token, "third-pass-789", Some(260))
+        svc.accept_password_reset(&reset.token, "reset-sample-c", Some(260))
             .await,
         Err(AuthError::InvalidPasswordReset)
     ));

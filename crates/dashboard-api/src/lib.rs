@@ -61,7 +61,6 @@ pub struct ApiState {
 }
 
 /// Builds the `/api/v1` router with security headers and body size limits.
-#[must_use]
 pub fn build_api_router(state: ApiState) -> Router {
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_handler))

@@ -1,0 +1,2 @@
+# False positive in historical PR commit: dummy unit-test password string (not a real secret).
+cc6792eae5022082d2372ffd74ba13a76d75418d:crates/auth-perms/tests/auth_and_matrix.rs:generic-api-key:232
