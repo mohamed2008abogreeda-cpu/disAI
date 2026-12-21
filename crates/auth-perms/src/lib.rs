@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! Accounts, Argon2id password authentication, TOTP 2FA, sessions, hashed
 //! single-use invites (48h expiry), password resets, and scoped permissions
