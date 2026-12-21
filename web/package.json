@@ -1,0 +1,12 @@
+{
+  "name": "bot-fleet-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "node scripts/check.mjs lint",
+    "typecheck": "node scripts/check.mjs typecheck",
+    "test": "node --test tests/placeholder.test.mjs",
+    "build": "node scripts/check.mjs build"
+  }
+}

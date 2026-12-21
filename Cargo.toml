@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-types",
+    "crates/service-api",
+    "crates/discord-adapter",
+    "crates/orchestrator",
+    "crates/llm-router",
+    "crates/memory",
+    "crates/persona",
+    "crates/tools",
+    "crates/scheduler",
+    "crates/voice",
+    "crates/media",
+    "crates/auth-perms",
+    "crates/logs-audit",
+    "crates/settings",
+    "crates/dashboard-api",
+    "crates/fleet",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+core-types = { path = "crates/core-types" }
+service-api = { path = "crates/service-api" }
+discord-adapter = { path = "crates/discord-adapter" }
+orchestrator = { path = "crates/orchestrator" }
+llm-router = { path = "crates/llm-router" }
+memory = { path = "crates/memory" }
+persona = { path = "crates/persona" }
+tools = { path = "crates/tools" }
+scheduler = { path = "crates/scheduler" }
+voice = { path = "crates/voice" }
+media = { path = "crates/media" }
+auth-perms = { path = "crates/auth-perms" }
+logs-audit = { path = "crates/logs-audit" }
+settings = { path = "crates/settings" }
+dashboard-api = { path = "crates/dashboard-api" }
+
+anyhow = "1.0"
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+prost = "0.13"
+prost-types = "0.13"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
+tonic-build = { version = "0.12", default-features = false, features = ["prost", "transport"] }
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1.16", features = ["serde", "v4"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
