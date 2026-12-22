@@ -17,7 +17,7 @@ use core_types::{BotId, ProfileMode, RedactedString, Scope, ServiceHealth, Servi
 use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController};
 use discord_adapter::{
     handle_message_deleted, run_gateway_loop, BotSupervisor, DiscordPort, DiscordRestClient,
-    InboundEvent, InMemoryDiscordFake, LiveDiscordConfig, LiveInboundEnvelope,
+    InMemoryDiscordFake, InboundEvent, LiveDiscordConfig, LiveInboundEnvelope,
     DEFAULT_API_BASE_URL,
 };
 use llm_router::{

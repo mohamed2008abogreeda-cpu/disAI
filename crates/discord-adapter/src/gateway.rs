@@ -161,10 +161,11 @@ impl DiscordRestClient {
                 let retry_ms = serde_json::from_str::<Value>(&text)
                     .ok()
                     .and_then(|v| v.get("retry_after").and_then(Value::as_f64))
-                    .map_or(1500, |secs| {
-                        (secs.clamp(0.1, 15.0) * 1000.0).round() as u64
-                    });
-                warn!(channel_id, retry_ms, "Discord REST rate limited; backing off");
+                    .map_or(1500, |secs| (secs.clamp(0.1, 15.0) * 1000.0).round() as u64);
+                warn!(
+                    channel_id,
+                    retry_ms, "Discord REST rate limited; backing off"
+                );
                 tokio::time::sleep(Duration::from_millis(retry_ms)).await;
                 continue;
             }
