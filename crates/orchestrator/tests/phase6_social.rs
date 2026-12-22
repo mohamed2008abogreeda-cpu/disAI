@@ -12,17 +12,18 @@ fn bot_to_bot_chain_cap_cooldown_human_reset_stop_and_daily_budget() {
     });
     let names = vec!["سالم".to_owned(), "salem".to_owned()];
 
-    let req = |bot_id: &'static str, content: &'static str, is_direct_reply: bool, now_unix: u64| {
-        BotToBotRequest {
-            guild_id: "g1",
-            channel_id: "c1",
-            bot_id,
-            content,
-            bot_names: &names,
-            is_direct_reply,
-            now_unix,
-        }
-    };
+    let req =
+        |bot_id: &'static str, content: &'static str, is_direct_reply: bool, now_unix: u64| {
+            BotToBotRequest {
+                guild_id: "g1",
+                channel_id: "c1",
+                bot_id,
+                content,
+                bot_names: &names,
+                is_direct_reply,
+                now_unix,
+            }
+        };
 
     // Irrelevant message makes zero calls.
     assert_eq!(
