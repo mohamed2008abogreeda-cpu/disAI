@@ -24,7 +24,14 @@ export function hasAnyScopePermission(me: MeResponse | null, permission: string)
   return me.grants.some((g) => g.permission === permission);
 }
 
-export type PageId = "overview" | "bots" | "personas" | "logs" | "settings" | "security";
+export type PageId =
+  | "overview"
+  | "bots"
+  | "personas"
+  | "memory"
+  | "logs"
+  | "settings"
+  | "security";
 
 export function canAccessPage(me: MeResponse | null, page: PageId): boolean {
   if (!me) return false;
@@ -36,6 +43,13 @@ export function canAccessPage(me: MeResponse | null, page: PageId): boolean {
       return hasAnyScopePermission(me, "bot.view");
     case "personas":
       return hasAnyScopePermission(me, "persona.view");
+    case "memory":
+      return (
+        (hasAnyScopePermission(me, "memory.review") &&
+          hasAnyScopePermission(me, "logs.conversations")) ||
+        hasAnyScopePermission(me, "memory.archive.restore") ||
+        hasAnyScopePermission(me, "settings.edit:memory")
+      );
     case "logs":
       return (
         hasAnyScopePermission(me, "logs.conversations") ||

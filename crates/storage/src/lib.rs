@@ -245,6 +245,75 @@ pub struct GuildRetentionRecord {
     pub updated_at_unix: i64,
 }
 
+/// Per-guild shared/isolated memory policy (PRD section 7.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildMemoryPolicyRecord {
+    pub guild_id: String,
+    pub shared_memory_enabled: bool,
+    pub updated_by: String,
+    pub updated_at_unix: i64,
+}
+
+/// Persisted user profile card (PRD section 6 & 7.4).
+///
+/// Stores only the text description of the current avatar, never avatar history,
+/// and never stores person-to-person messages (invariant I-12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileCardRecord {
+    pub user_id: String,
+    pub names_json: String,
+    pub nicknames_json: String,
+    pub address_as: Option<String>,
+    pub dialect: Option<String>,
+    pub style_notes_json: String,
+    pub interests_json: String,
+    pub relationship_notes: Option<String>,
+    pub avatar_description: Option<String>,
+    pub timezone: Option<String>,
+    pub updated_at_unix: i64,
+}
+
+/// Persisted memory entry with strict provenance (`source_guild_id`, `source_user_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryEntryRecord {
+    pub id: String,
+    /// `"shared"` or `"guild_local"`.
+    pub scope: String,
+    pub bot_id: String,
+    pub kind: String,
+    pub text: String,
+    pub normalized_text: String,
+    pub search_tokens: String,
+    pub pinned: bool,
+    pub source_guild_id: String,
+    pub source_user_id: String,
+    /// `"pending"`, `"approved"`, or `"rejected"`.
+    pub review_status: String,
+    pub last_recalled_at_unix: Option<i64>,
+    pub created_at_unix: i64,
+}
+
+/// Queued user deletion awaiting the next encrypted backup rotation (I-2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupPurgeQueueRecord {
+    pub id: String,
+    pub user_id: String,
+    pub requested_at_unix: i64,
+    pub processed_at_unix: Option<i64>,
+}
+
+/// Metadata for a single encrypted offsite backup run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRunRecord {
+    pub id: String,
+    pub remote_id: Option<String>,
+    pub status: String,
+    pub item_count: i64,
+    pub purged_users_json: String,
+    pub error_message: Option<String>,
+    pub created_at_unix: i64,
+}
+
 /// Engine-agnostic persistence contract for Phase 1 services.
 ///
 /// Notice that `audit_log` intentionally has no update or delete methods (invariant I-7).
@@ -447,6 +516,74 @@ pub trait StoragePort: Send + Sync {
         guild_id: &str,
     ) -> Result<Option<GuildRetentionRecord>, StorageError>;
     async fn list_guild_retentions(&self) -> Result<Vec<GuildRetentionRecord>, StorageError>;
+    async fn purge_user_conversations(&self, user_id: &str) -> Result<u64, StorageError>;
+    async fn list_user_conversations(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<ConversationLogRecord>, StorageError>;
+
+    // --- Memory, profiles, isolation, and backups (Phase 4) ---
+    async fn upsert_guild_memory_policy(
+        &self,
+        policy: &GuildMemoryPolicyRecord,
+    ) -> Result<(), StorageError>;
+    async fn get_guild_memory_policy(
+        &self,
+        guild_id: &str,
+    ) -> Result<Option<GuildMemoryPolicyRecord>, StorageError>;
+    async fn list_guild_memory_policies(
+        &self,
+    ) -> Result<Vec<GuildMemoryPolicyRecord>, StorageError>;
+
+    async fn upsert_profile_card(&self, profile: &ProfileCardRecord) -> Result<(), StorageError>;
+    async fn get_profile_card(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<ProfileCardRecord>, StorageError>;
+    async fn list_profile_cards(&self, limit: i64) -> Result<Vec<ProfileCardRecord>, StorageError>;
+    async fn delete_profile_card(&self, user_id: &str) -> Result<bool, StorageError>;
+
+    async fn upsert_memory_entry(&self, entry: &MemoryEntryRecord) -> Result<(), StorageError>;
+    async fn get_memory_entry(&self, id: &str) -> Result<Option<MemoryEntryRecord>, StorageError>;
+    async fn list_memory_entries(
+        &self,
+        review_status: Option<&str>,
+        scope: Option<&str>,
+        guild_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<MemoryEntryRecord>, StorageError>;
+    async fn update_memory_review_status(
+        &self,
+        id: &str,
+        review_status: &str,
+    ) -> Result<bool, StorageError>;
+    async fn update_memory_pinned(&self, id: &str, pinned: bool) -> Result<bool, StorageError>;
+    async fn touch_memory_recalled(
+        &self,
+        id: &str,
+        recalled_at_unix: i64,
+    ) -> Result<(), StorageError>;
+    async fn delete_memory_entry(&self, id: &str) -> Result<bool, StorageError>;
+    async fn delete_memories_for_user(&self, user_id: &str) -> Result<u64, StorageError>;
+    async fn isolate_guild_memories(
+        &self,
+        guild_id: &str,
+        keep_local: bool,
+    ) -> Result<u64, StorageError>;
+
+    async fn enqueue_backup_purge(&self, item: &BackupPurgeQueueRecord)
+        -> Result<(), StorageError>;
+    async fn list_pending_backup_purges(&self)
+        -> Result<Vec<BackupPurgeQueueRecord>, StorageError>;
+    async fn mark_backup_purges_processed(
+        &self,
+        ids: &[String],
+        processed_at_unix: i64,
+    ) -> Result<u64, StorageError>;
+    async fn insert_backup_run(&self, run: &BackupRunRecord) -> Result<(), StorageError>;
+    async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError>;
 }
 
 /// Converts a [`Scope`] into `(scope_type, scope_id)` strings for persistence.

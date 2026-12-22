@@ -14,6 +14,7 @@ discord-adapter = { workspace = true }
 jiff = { workspace = true }
 llm-router = { workspace = true }
 logs-audit = { workspace = true }
+memory = { workspace = true }
 persona = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

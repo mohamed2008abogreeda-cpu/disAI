@@ -50,6 +50,7 @@ test("permission matrix hides/disables pages when user lacks grants", () => {
   assert.equal(canAccessPage(guest, "security"), true);
   assert.equal(canAccessPage(guest, "bots"), false);
   assert.equal(canAccessPage(guest, "personas"), false);
+  assert.equal(canAccessPage(guest, "memory"), false);
   assert.equal(canAccessPage(guest, "logs"), false);
 
   const botHelper = {
@@ -78,6 +79,7 @@ test("permission matrix hides/disables pages when user lacks grants", () => {
   };
   assert.equal(canAccessPage(owner, "bots"), true);
   assert.equal(canAccessPage(owner, "personas"), true);
+  assert.equal(canAccessPage(owner, "memory"), true);
   assert.equal(canAccessPage(owner, "logs"), true);
   assert.equal(scopeMatches({ type: "global" }, { type: "server", id: "g1" }), true);
 });

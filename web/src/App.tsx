@@ -5,6 +5,7 @@ import { dirForLocale, t } from "./lib/i18n.ts";
 import { canAccessPage, type PageId } from "./lib/permissions.ts";
 import { BotsPage } from "./pages/BotsPage.tsx";
 import { LogsPage } from "./pages/LogsPage.tsx";
+import { MemoryPage } from "./pages/MemoryPage.tsx";
 import { PersonasPage } from "./pages/PersonasPage.tsx";
 import { SecurityPage } from "./pages/SecurityPage.tsx";
 import { SettingsPage } from "./pages/SettingsPage.tsx";
@@ -156,6 +157,7 @@ export function App() {
     { id: "overview", label: t(locale, "navOverview") },
     { id: "bots", label: t(locale, "navBots") },
     { id: "personas", label: t(locale, "navPersonas") },
+    { id: "memory", label: t(locale, "navMemory") },
     { id: "logs", label: t(locale, "navLogs") },
     { id: "settings", label: t(locale, "navSettings") },
     { id: "security", label: t(locale, "navSecurity") },
@@ -214,6 +216,12 @@ export function App() {
         {activePage === "personas" &&
           (canAccessPage(me, "personas") ? (
             <PersonasPage locale={locale} me={me} />
+          ) : (
+            <div className="card">{t(locale, "noPermission")}</div>
+          ))}
+        {activePage === "memory" &&
+          (canAccessPage(me, "memory") ? (
+            <MemoryPage locale={locale} me={me} />
           ) : (
             <div className="card">{t(locale, "noPermission")}</div>
           ))}

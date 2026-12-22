@@ -9,14 +9,20 @@ use std::time::Duration;
 
 use crate::{
     scope_from_parts, scope_to_parts, AccountRecord, AuditEventRecord, AuditQuery,
-    ConversationLogRecord, ErrorLogRecord, EventLogRecord, GuildRetentionRecord, InviteRecord,
-    PasswordResetRecord, PermissionGrantRecord, SecretMetadata, SecretRecord, SessionRecord,
-    SettingHistoryRecord, SettingValueRecord, StorageError, StoragePort, TombstoneRecord,
-    UsageCounterRecord,
+    BackupPurgeQueueRecord, BackupRunRecord, ConversationLogRecord, ErrorLogRecord, EventLogRecord,
+    GuildMemoryPolicyRecord, GuildRetentionRecord, InviteRecord, MemoryEntryRecord,
+    PasswordResetRecord, PermissionGrantRecord, ProfileCardRecord, SecretMetadata, SecretRecord,
+    SessionRecord, SettingHistoryRecord, SettingValueRecord, StorageError, StoragePort,
+    TombstoneRecord, UsageCounterRecord,
 };
 
-const MIGRATIONS: &[(&str, &str)] =
-    &[("0001_phase1", include_str!("../migrations/0001_phase1.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_phase1", include_str!("../migrations/0001_phase1.sql")),
+    (
+        "0002_phase4_memory_profiles",
+        include_str!("../migrations/0002_phase4_memory_profiles.sql"),
+    ),
+];
 
 /// SQLite-backed storage implementation (WAL mode, bundled SQLite).
 #[derive(Clone)]
@@ -1263,6 +1269,492 @@ impl StoragePort for SqliteStorage {
         }
         Ok(out)
     }
+
+    async fn purge_user_conversations(&self, user_id: &str) -> Result<u64, StorageError> {
+        let res = sqlx::query(
+            "UPDATE conversation_log SET content = '', deleted = 1
+             WHERE source_user_id = ?1 AND deleted = 0",
+        )
+        .bind(user_id)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected())
+    }
+
+    async fn list_user_conversations(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<ConversationLogRecord>, StorageError> {
+        let clamped = if limit <= 0 { 200 } else { limit.min(1_000) };
+        let rows = sqlx::query(
+            "SELECT * FROM conversation_log
+             WHERE source_user_id = ?1 AND deleted = 0
+             ORDER BY created_at_unix DESC, id DESC
+             LIMIT ?2",
+        )
+        .bind(user_id)
+        .bind(clamped)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(ConversationLogRecord {
+                id: r.try_get("id").map_err(map_sqlx_err)?,
+                bot_id: r.try_get("bot_id").map_err(map_sqlx_err)?,
+                source_guild_id: r.try_get("source_guild_id").map_err(map_sqlx_err)?,
+                channel_id: r.try_get("channel_id").map_err(map_sqlx_err)?,
+                message_id: r.try_get("message_id").map_err(map_sqlx_err)?,
+                source_user_id: r.try_get("source_user_id").map_err(map_sqlx_err)?,
+                direction: r.try_get("direction").map_err(map_sqlx_err)?,
+                content: r.try_get("content").map_err(map_sqlx_err)?,
+                is_dm: r.try_get::<i64, _>("is_dm").map_err(map_sqlx_err)? != 0,
+                deleted: r.try_get::<i64, _>("deleted").map_err(map_sqlx_err)? != 0,
+                created_at_unix: r.try_get("created_at_unix").map_err(map_sqlx_err)?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn upsert_guild_memory_policy(
+        &self,
+        policy: &GuildMemoryPolicyRecord,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO guild_memory_policy
+                (guild_id, shared_memory_enabled, updated_by, updated_at_unix)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(guild_id) DO UPDATE SET
+                shared_memory_enabled = excluded.shared_memory_enabled,
+                updated_by = excluded.updated_by,
+                updated_at_unix = excluded.updated_at_unix",
+        )
+        .bind(&policy.guild_id)
+        .bind(i64::from(policy.shared_memory_enabled))
+        .bind(&policy.updated_by)
+        .bind(policy.updated_at_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn get_guild_memory_policy(
+        &self,
+        guild_id: &str,
+    ) -> Result<Option<GuildMemoryPolicyRecord>, StorageError> {
+        let row = sqlx::query("SELECT * FROM guild_memory_policy WHERE guild_id = ?1")
+            .bind(guild_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        match row {
+            None => Ok(None),
+            Some(r) => Ok(Some(GuildMemoryPolicyRecord {
+                guild_id: r.try_get("guild_id").map_err(map_sqlx_err)?,
+                shared_memory_enabled: r
+                    .try_get::<i64, _>("shared_memory_enabled")
+                    .map_err(map_sqlx_err)?
+                    != 0,
+                updated_by: r.try_get("updated_by").map_err(map_sqlx_err)?,
+                updated_at_unix: r.try_get("updated_at_unix").map_err(map_sqlx_err)?,
+            })),
+        }
+    }
+
+    async fn list_guild_memory_policies(
+        &self,
+    ) -> Result<Vec<GuildMemoryPolicyRecord>, StorageError> {
+        let rows = sqlx::query("SELECT * FROM guild_memory_policy ORDER BY guild_id ASC")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(GuildMemoryPolicyRecord {
+                guild_id: r.try_get("guild_id").map_err(map_sqlx_err)?,
+                shared_memory_enabled: r
+                    .try_get::<i64, _>("shared_memory_enabled")
+                    .map_err(map_sqlx_err)?
+                    != 0,
+                updated_by: r.try_get("updated_by").map_err(map_sqlx_err)?,
+                updated_at_unix: r.try_get("updated_at_unix").map_err(map_sqlx_err)?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn upsert_profile_card(&self, profile: &ProfileCardRecord) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO profile_card
+                (user_id, names_json, nicknames_json, address_as, dialect,
+                 style_notes_json, interests_json, relationship_notes,
+                 avatar_description, timezone, updated_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(user_id) DO UPDATE SET
+                names_json = excluded.names_json,
+                nicknames_json = excluded.nicknames_json,
+                address_as = excluded.address_as,
+                dialect = excluded.dialect,
+                style_notes_json = excluded.style_notes_json,
+                interests_json = excluded.interests_json,
+                relationship_notes = excluded.relationship_notes,
+                avatar_description = excluded.avatar_description,
+                timezone = excluded.timezone,
+                updated_at_unix = excluded.updated_at_unix",
+        )
+        .bind(&profile.user_id)
+        .bind(&profile.names_json)
+        .bind(&profile.nicknames_json)
+        .bind(&profile.address_as)
+        .bind(&profile.dialect)
+        .bind(&profile.style_notes_json)
+        .bind(&profile.interests_json)
+        .bind(&profile.relationship_notes)
+        .bind(&profile.avatar_description)
+        .bind(&profile.timezone)
+        .bind(profile.updated_at_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn get_profile_card(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<ProfileCardRecord>, StorageError> {
+        let row = sqlx::query("SELECT * FROM profile_card WHERE user_id = ?1")
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        row.as_ref().map(row_to_profile).transpose()
+    }
+
+    async fn list_profile_cards(&self, limit: i64) -> Result<Vec<ProfileCardRecord>, StorageError> {
+        let clamped = if limit <= 0 { 100 } else { limit.min(1_000) };
+        let rows = sqlx::query(
+            "SELECT * FROM profile_card ORDER BY updated_at_unix DESC, user_id ASC LIMIT ?1",
+        )
+        .bind(clamped)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        rows.iter().map(row_to_profile).collect()
+    }
+
+    async fn delete_profile_card(&self, user_id: &str) -> Result<bool, StorageError> {
+        let res = sqlx::query("DELETE FROM profile_card WHERE user_id = ?1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn upsert_memory_entry(&self, entry: &MemoryEntryRecord) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO memory_entry
+                (id, scope, bot_id, kind, text, normalized_text, search_tokens,
+                 pinned, source_guild_id, source_user_id, review_status,
+                 last_recalled_at_unix, created_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+                scope = excluded.scope,
+                bot_id = excluded.bot_id,
+                kind = excluded.kind,
+                text = excluded.text,
+                normalized_text = excluded.normalized_text,
+                search_tokens = excluded.search_tokens,
+                pinned = excluded.pinned,
+                source_guild_id = excluded.source_guild_id,
+                source_user_id = excluded.source_user_id,
+                review_status = excluded.review_status,
+                last_recalled_at_unix = excluded.last_recalled_at_unix,
+                created_at_unix = excluded.created_at_unix",
+        )
+        .bind(&entry.id)
+        .bind(&entry.scope)
+        .bind(&entry.bot_id)
+        .bind(&entry.kind)
+        .bind(&entry.text)
+        .bind(&entry.normalized_text)
+        .bind(&entry.search_tokens)
+        .bind(i64::from(entry.pinned))
+        .bind(&entry.source_guild_id)
+        .bind(&entry.source_user_id)
+        .bind(&entry.review_status)
+        .bind(entry.last_recalled_at_unix)
+        .bind(entry.created_at_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn get_memory_entry(&self, id: &str) -> Result<Option<MemoryEntryRecord>, StorageError> {
+        let row = sqlx::query("SELECT * FROM memory_entry WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        row.as_ref().map(row_to_memory).transpose()
+    }
+
+    async fn list_memory_entries(
+        &self,
+        review_status: Option<&str>,
+        scope: Option<&str>,
+        guild_id: Option<&str>,
+        user_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<MemoryEntryRecord>, StorageError> {
+        let clamped = if limit <= 0 { 200 } else { limit.min(5_000) };
+        let rows = sqlx::query(
+            "SELECT * FROM memory_entry
+             WHERE (?1 IS NULL OR review_status = ?1)
+               AND (?2 IS NULL OR scope = ?2)
+               AND (?3 IS NULL OR source_guild_id = ?3)
+               AND (?4 IS NULL OR source_user_id = ?4)
+             ORDER BY pinned DESC, created_at_unix DESC, id DESC
+             LIMIT ?5",
+        )
+        .bind(review_status)
+        .bind(scope)
+        .bind(guild_id)
+        .bind(user_id)
+        .bind(clamped)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        rows.iter().map(row_to_memory).collect()
+    }
+
+    async fn update_memory_review_status(
+        &self,
+        id: &str,
+        review_status: &str,
+    ) -> Result<bool, StorageError> {
+        let res = sqlx::query("UPDATE memory_entry SET review_status = ?2 WHERE id = ?1")
+            .bind(id)
+            .bind(review_status)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn update_memory_pinned(&self, id: &str, pinned: bool) -> Result<bool, StorageError> {
+        let res = sqlx::query("UPDATE memory_entry SET pinned = ?2 WHERE id = ?1")
+            .bind(id)
+            .bind(i64::from(pinned))
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn touch_memory_recalled(
+        &self,
+        id: &str,
+        recalled_at_unix: i64,
+    ) -> Result<(), StorageError> {
+        sqlx::query("UPDATE memory_entry SET last_recalled_at_unix = ?2 WHERE id = ?1")
+            .bind(id)
+            .bind(recalled_at_unix)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn delete_memory_entry(&self, id: &str) -> Result<bool, StorageError> {
+        let res = sqlx::query("DELETE FROM memory_entry WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn delete_memories_for_user(&self, user_id: &str) -> Result<u64, StorageError> {
+        let res = sqlx::query("DELETE FROM memory_entry WHERE source_user_id = ?1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        Ok(res.rows_affected())
+    }
+
+    async fn isolate_guild_memories(
+        &self,
+        guild_id: &str,
+        keep_local: bool,
+    ) -> Result<u64, StorageError> {
+        let res = if keep_local {
+            sqlx::query(
+                "UPDATE memory_entry
+                 SET scope = 'guild_local'
+                 WHERE source_guild_id = ?1 AND scope = 'shared'",
+            )
+            .bind(guild_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?
+        } else {
+            sqlx::query(
+                "DELETE FROM memory_entry
+                 WHERE source_guild_id = ?1 AND scope = 'shared'",
+            )
+            .bind(guild_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?
+        };
+        Ok(res.rows_affected())
+    }
+
+    async fn enqueue_backup_purge(
+        &self,
+        item: &BackupPurgeQueueRecord,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO backup_purge_queue (id, user_id, requested_at_unix, processed_at_unix)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(&item.id)
+        .bind(&item.user_id)
+        .bind(item.requested_at_unix)
+        .bind(item.processed_at_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn list_pending_backup_purges(
+        &self,
+    ) -> Result<Vec<BackupPurgeQueueRecord>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT * FROM backup_purge_queue
+             WHERE processed_at_unix IS NULL
+             ORDER BY requested_at_unix ASC, id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(BackupPurgeQueueRecord {
+                id: r.try_get("id").map_err(map_sqlx_err)?,
+                user_id: r.try_get("user_id").map_err(map_sqlx_err)?,
+                requested_at_unix: r.try_get("requested_at_unix").map_err(map_sqlx_err)?,
+                processed_at_unix: r.try_get("processed_at_unix").map_err(map_sqlx_err)?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn mark_backup_purges_processed(
+        &self,
+        ids: &[String],
+        processed_at_unix: i64,
+    ) -> Result<u64, StorageError> {
+        let mut updated = 0u64;
+        for id in ids {
+            let res = sqlx::query(
+                "UPDATE backup_purge_queue SET processed_at_unix = ?2
+                 WHERE id = ?1 AND processed_at_unix IS NULL",
+            )
+            .bind(id)
+            .bind(processed_at_unix)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx_err)?;
+            updated += res.rows_affected();
+        }
+        Ok(updated)
+    }
+
+    async fn insert_backup_run(&self, run: &BackupRunRecord) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT INTO backup_run
+                (id, remote_id, status, item_count, purged_users_json, error_message, created_at_unix)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )
+        .bind(&run.id)
+        .bind(&run.remote_id)
+        .bind(&run.status)
+        .bind(run.item_count)
+        .bind(&run.purged_users_json)
+        .bind(&run.error_message)
+        .bind(run.created_at_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError> {
+        let clamped = if limit <= 0 { 50 } else { limit.min(200) };
+        let rows = sqlx::query(
+            "SELECT * FROM backup_run ORDER BY created_at_unix DESC, rowid DESC LIMIT ?1",
+        )
+        .bind(clamped)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(BackupRunRecord {
+                id: r.try_get("id").map_err(map_sqlx_err)?,
+                remote_id: r.try_get("remote_id").map_err(map_sqlx_err)?,
+                status: r.try_get("status").map_err(map_sqlx_err)?,
+                item_count: r.try_get("item_count").map_err(map_sqlx_err)?,
+                purged_users_json: r.try_get("purged_users_json").map_err(map_sqlx_err)?,
+                error_message: r.try_get("error_message").map_err(map_sqlx_err)?,
+                created_at_unix: r.try_get("created_at_unix").map_err(map_sqlx_err)?,
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn row_to_profile(r: &sqlx::sqlite::SqliteRow) -> Result<ProfileCardRecord, StorageError> {
+    Ok(ProfileCardRecord {
+        user_id: r.try_get("user_id").map_err(map_sqlx_err)?,
+        names_json: r.try_get("names_json").map_err(map_sqlx_err)?,
+        nicknames_json: r.try_get("nicknames_json").map_err(map_sqlx_err)?,
+        address_as: r.try_get("address_as").map_err(map_sqlx_err)?,
+        dialect: r.try_get("dialect").map_err(map_sqlx_err)?,
+        style_notes_json: r.try_get("style_notes_json").map_err(map_sqlx_err)?,
+        interests_json: r.try_get("interests_json").map_err(map_sqlx_err)?,
+        relationship_notes: r.try_get("relationship_notes").map_err(map_sqlx_err)?,
+        avatar_description: r.try_get("avatar_description").map_err(map_sqlx_err)?,
+        timezone: r.try_get("timezone").map_err(map_sqlx_err)?,
+        updated_at_unix: r.try_get("updated_at_unix").map_err(map_sqlx_err)?,
+    })
+}
+
+fn row_to_memory(r: &sqlx::sqlite::SqliteRow) -> Result<MemoryEntryRecord, StorageError> {
+    Ok(MemoryEntryRecord {
+        id: r.try_get("id").map_err(map_sqlx_err)?,
+        scope: r.try_get("scope").map_err(map_sqlx_err)?,
+        bot_id: r.try_get("bot_id").map_err(map_sqlx_err)?,
+        kind: r.try_get("kind").map_err(map_sqlx_err)?,
+        text: r.try_get("text").map_err(map_sqlx_err)?,
+        normalized_text: r.try_get("normalized_text").map_err(map_sqlx_err)?,
+        search_tokens: r.try_get("search_tokens").map_err(map_sqlx_err)?,
+        pinned: r.try_get::<i64, _>("pinned").map_err(map_sqlx_err)? != 0,
+        source_guild_id: r.try_get("source_guild_id").map_err(map_sqlx_err)?,
+        source_user_id: r.try_get("source_user_id").map_err(map_sqlx_err)?,
+        review_status: r.try_get("review_status").map_err(map_sqlx_err)?,
+        last_recalled_at_unix: r.try_get("last_recalled_at_unix").map_err(map_sqlx_err)?,
+        created_at_unix: r.try_get("created_at_unix").map_err(map_sqlx_err)?,
+    })
 }
 
 #[cfg(test)]
