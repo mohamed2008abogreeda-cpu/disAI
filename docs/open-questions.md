@@ -15,8 +15,13 @@ Items marked **[VERIFY]** or left open in `docs/PRD.md` are tracked here so they
 6. **Free LLM quotas & Arabic dialect quality:** Measure live Groq / provider headers and Arabic dialect quality in Phase 2 / Phase 8 playground.
 7. **Lite profile RSS target:** Initial CI target is `< 150 MB` idle RSS; tune after the first CI measurement on `fleet` in `lite` profile.
 8. **Google Drive backup credentials:** Document OAuth / service-account setup steps before Phase 4.
-9. **Search providers:** Select and verify at least two free search sources before Phase 5.
+9. **Search providers:** Select and verify at least two free search sources before Phase 5 (PRD v0.2 item 11).
 
 ## From Phase 1
 
 10. **`RUSTSEC-2026-0459` (`CVE-2026-119375`) in bundled SQLite:** `sqlx-sqlite 0.8.6` pins `libsqlite3-sys = "^0.30.1"` (SQLite `< 3.54.0`). The vulnerability requires opening an attacker-crafted local `.db` + `-wal` file pair with mismatched page sizes, which Bot Fleet does not do. It is temporarily ignored in `deny.toml` and `ci.yml` (`cargo audit`) until `sqlx` supports `libsqlite3-sys >= 0.39.0`.
+
+## From PRD v0.2 (`learning`, Phase 9)
+
+11. **Learning reflection quality & thresholds (PRD v0.2 section 14 item 10):** Reflection quality of free models on Arabic is unknown; thresholds (2 distinct supporters, 30 active lessons, 200-char limit, 90-day expiry, 5 proposals/week) should be tuned after live usage.
+12. **I-14 multi-source deletion semantics (owner decision):** When user A triggers `/forget-me` and a lesson has support from both A and B, our proposed default (ADR `0004`) strips A's `source_ref` and demotes the lesson from `active` to `pending` if support falls below threshold (deleting outright only when `source_refs` is empty, and always purging A's personal `style_note`). Confirm whether outright deletion of the shared lesson is preferred instead.

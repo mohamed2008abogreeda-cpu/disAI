@@ -9,6 +9,7 @@ members = [
     "crates/llm-router",
     "crates/memory",
     "crates/persona",
+    "crates/learning",
     "crates/tools",
     "crates/scheduler",
     "crates/voice",
@@ -36,6 +37,7 @@ orchestrator = { version = "0.1.0", path = "crates/orchestrator" }
 llm-router = { version = "0.1.0", path = "crates/llm-router" }
 memory = { version = "0.1.0", path = "crates/memory" }
 persona = { version = "0.1.0", path = "crates/persona" }
+learning = { version = "0.1.0", path = "crates/learning" }
 tools = { version = "0.1.0", path = "crates/tools" }
 scheduler = { version = "0.1.0", path = "crates/scheduler" }
 voice = { version = "0.1.0", path = "crates/voice" }

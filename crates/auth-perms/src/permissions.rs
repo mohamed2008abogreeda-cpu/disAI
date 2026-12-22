@@ -52,6 +52,7 @@ pub const PERMISSION_CATALOGUE: &[&str] = &[
     "settings.edit:auth",
     "settings.edit:logs",
     "settings.edit:dashboard",
+    "settings.edit:learning",
     "providers.manage",
     "secrets.manage",
     "accounts.invite",

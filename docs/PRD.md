@@ -1,7 +1,7 @@
 # Bot Fleet (working title) — Product Requirements Document
 
-**Version:** 0.1 DRAFT for owner review
-**Date:** 2026-12-20
+**Version:** 0.2 DRAFT for owner review (0.2 adds section 7.14 learning, invariants I-13 to I-15 and Phase 9)
+**Date:** 2026-12-22
 **Owner:** Foggy
 **Audience:** an AI coding agent (Cursor / Windsurf / Antigravity style) that will build the whole system
 **Language:** English. Arabic appears only as product content (persona text, test strings, UI translations).
@@ -33,6 +33,7 @@ A system that runs **any number of Discord bots from one host**. Each bot is an 
 
 - chats in text channels and in voice channels, in Arabic dialects and other languages;
 - remembers people and things across servers, within strict privacy rules;
+- improves over time by writing lessons and proposing changes, always bounded and reviewable (section 7.14);
 - uses tools like an agent (web search, reminders, Discord actions such as delete, ban, move members, and more);
 - can talk to other bots on the same host;
 - is configured entirely through a web dashboard with accounts, fine-grained permissions, logs and live controls.
@@ -67,6 +68,9 @@ Non-goals: public bot listing, payments, multi-owner SaaS, image or video genera
 | I-10 | **Content visibility is a permission.** Reading conversation content in the dashboard needs a dedicated permission that only the owner can grant, and every view is audited. |
 | I-11 | **Loop protection.** Bot-to-bot conversations always have turn caps, cooldowns and a kill switch (section 7.2). |
 | I-12 | **Data minimisation.** The system processes only messages directed at a bot (mention, reply, DM, trigger word, active conversation) plus the short recent-context window needed to answer. It never stores or profiles conversations between people that do not involve a bot. |
+| I-13 | **Learning is bounded.** Learning may only create or change: lessons, per-person style notes, and *proposals*. It can never change hard rules, permissions, tool enablement, secrets, provider keys, settings marked dangerous, or program code. |
+| I-14 | **Learning respects provenance and deletion.** Every lesson, style note and proposal records its sources. Deleting or isolating the source data (I-2) removes or invalidates everything derived from it. |
+| I-15 | **Anti-poisoning.** Learned content is untrusted data inside prompts (it can never override the hard rules). A lesson that changes behaviour for everyone needs support from at least two distinct people or a trusted source, and instruction-like content (for example text trying to change rules) is quarantined. |
 
 Persona behaviour that the owner chose **[DECIDED]**: personas may be profane, sarcastic and "dictatorial" in tone, with a per-server, per-persona profanity level. The hard rules layer does **not** contain any text asking the model to ignore its own safeguards, and the system must never generate such text ("jailbreak" prompts are out of scope). Roasting a specific person is allowed only for people who enabled it for themselves, with an always-available `/stop`. Accusations about a real person's honour or sexuality, and attacks on religion or ethnicity, are excluded by the hard rules layer.
 
@@ -150,6 +154,7 @@ Separate services, one per section, with a mode that runs them all in one proces
 | `llm-router` | Provider adapters, quotas, queue, cache, fallback chains, playground | 7.3 |
 | `memory` | Memories, profiles, archive, recall, backups | 7.4 |
 | `persona` | Persona and lore storage, versions, card import/export/generation | 7.5 |
+| `learning` | Reflection jobs, lessons, per-person style notes, change proposals | 7.14 |
 | `tools` | Tool registry, risk levels, shortcuts, approvals, alerts | 7.6 |
 | `scheduler` | Reminders, recurring jobs, maintenance jobs | 7.7 |
 | `voice` | Voice channel I/O, speech-to-text, text-to-speech, voice studio | 7.8 |
@@ -188,6 +193,7 @@ Separate services, one per section, with a mode that runs them all in one proces
   /llm-router
   /memory
   /persona
+  /learning
   /tools               registry + built-in tools in /tools/builtin/*
   /scheduler
   /voice
@@ -229,6 +235,9 @@ Names are indicative; the AI agent may refine columns but must keep these entiti
 - `setting_value` (key, scope_type, scope_id, value_json, updated_by, updated_at)
 - `conversation_log`, `model_request_log`, `tool_execution_log`, `error_log`, `usage_counter` (aggregates, no content), `audit_log` (append-only)
 - `reminder` (id, creator_id, target_user_id, channel/dm, rrule/due_at, tz, payload, state)
+- `lesson` (id, bot_id, text, kind, confidence, support_count, source_refs[], status: active|pending|quarantined|expired|rejected, created_at, last_used_at)
+- `style_note` (user_id, bot_id, note, source_refs[], updated_at) (also surfaced in the profile card)
+- `proposal` (id, bot_id, kind: persona|lore|shortcut|skill, diff_json, rationale, evidence_refs[], status: pending|approved|rejected|reverted, created_at, decided_by, decided_at)
 - `shortcut` (id, bot_id, phrase_patterns[], tool, preset_args, enabled)
 - `provider` (id, kind, base_url, secret_ref, capabilities_json, limits_json, enabled) and `model_assignment` (bot_id?, slot, chain[])
 - `secret` (id, name, ciphertext, nonce, created_by)
@@ -255,7 +264,7 @@ Turn engine. Responsible for deciding whether a bot should answer and for runnin
 
 1. **Trigger filter (cheap, no model call).** A bot answers when: it is mentioned or replied to, a DM, a persona trigger word/name matches, it is in an active conversation window with that user, or a shortcut matches. Otherwise no model call is made.
 2. **Shortcut matching first.** If a message matches a shortcut pattern (for example a slang phrase meaning "move this person to that voice channel" or "ban"), run the tool directly without the model (faster, cheaper, exact). The same permission rules apply (I-1).
-3. **Prompt assembly with a token budget.** Layers in order: hard rules (I-6) → persona core → lore summary → matched lore parts (capped) → speaker profile snippet → recent messages window → relevant memories (capped) → tool schemas (filtered, see 7.6). Budgets come from settings and must be measured on Arabic text.
+3. **Prompt assembly with a token budget.** Layers in order: hard rules (I-6) → persona core → lore summary → matched lore parts (capped) → speaker profile snippet and style notes → learned lessons (capped) → recent messages window → relevant memories (capped) → tool schemas (filtered, see 7.6). Budgets come from settings and must be measured on Arabic text.
 4. **Model↔tool loop.** Maximum steps per turn is a setting (default 4). Each model call goes through `llm-router`.
 5. **Reply post-processing.** Split long replies to Discord limits, strip secrets (I-5), apply dialect/profanity level post-checks as configured.
 6. **Active conversation window.** After a bot answers someone, it keeps listening to that person in that channel for a short window (default 90 s) without needing a mention [DEFAULT].
@@ -431,8 +440,36 @@ SettingDef {
 - The dashboard generates its Settings and module pages from these definitions, so adding a module never needs UI work.
 - Resolution order: user → server → bot → global → default.
 - Changes are validated, audited, reversible (history), and broadcast through a watch channel so services reload live.
-- **Initial settings and defaults.** At minimum, every item tagged [DEFAULT] or [DECIDED] in this document, including: log retention (30 d, max 90), shared memory on, memory auto-extraction with review on, bot-to-bot spontaneous on with caps, proactive DMs only for opted-in users, greeting of new members off, web-search sources order, tool-call cap per minute, dangerous-action autonomy, alert destinations, voice enabled (full profile only), voice consent mode, YouTube analysis off, MCP servers off, renewal reminder on, usage statistics page on, roleplay dice/action commands on (small, harmless utilities), per-bot/per-server quotas.
+- **Initial settings and defaults.** At minimum, every item tagged [DEFAULT] or [DECIDED] in this document, including: log retention (30 d, max 90), shared memory on, memory auto-extraction with review on, bot-to-bot spontaneous on with caps, proactive DMs only for opted-in users, greeting of new members off, web-search sources order, tool-call cap per minute, dangerous-action autonomy, alert destinations, voice enabled (full profile only), voice consent mode, YouTube analysis off, MCP servers off, renewal reminder on, usage statistics page on, roleplay dice/action commands on (small, harmless utilities), per-bot/per-server quotas, and all learning settings (7.14).
 - Constants that are invariants (section 2) are **not** in the registry.
+
+### 7.14 `learning`
+
+**What "learning" means here.** The models behind the providers' APIs are not retrained; their weights never change. "Learning" means the system writes structured notes and proposals from experience and feeds them back through prompts and settings, inside strict bounds (I-13 to I-15). All four kinds below were chosen by the owner **[DECIDED]**.
+
+**1. Lessons from reactions and corrections [DECIDED].**
+- Signals: reactions (thumbs up/down or configured emoji), explicit corrections ("no, say it like this"), regenerated or edited replies, replies that were ignored, repeated misunderstandings.
+- A **reflection job** (small model from the memory slot, batched, run off-peak, daily cap) turns signals into short lessons (maximum 200 characters each) with a confidence value and the list of sources.
+- [DEFAULT] A lesson becomes active automatically when it is supported by at least two distinct people, or comes from a trusted source (the owner or a role the owner marks as trusted). Otherwise it stays pending.
+- Active lessons are capped per bot (default 30) and by a token cap in the prompt; unused lessons expire after 90 days; each lesson can be viewed, edited, disabled or deleted in the dashboard.
+
+**2. Per-person style adaptation [DECIDED].**
+- Style notes record *how to talk to this person*: length preference, tone and humour level, dialect, how they like to be addressed, topics they asked to avoid. They live in the profile card (7.4), are built by the same reflection job, and the person can view, edit and reset them with `/profile`.
+- Style notes must never record inferred sensitive traits (health, religion, sexuality, politics, ethnicity, or similar). A filter rejects such notes.
+
+**3. Persona and lore proposals [DECIDED: the owner reviews].**
+- A periodic job compares the bot's real behaviour with its persona and may produce a **proposal**: a diff of persona or lore text, a rationale and evidence references.
+- Proposals appear in a review queue. Nothing is applied without approval. Approval creates a new persona version (7.5), which can be reverted at any time. Before approving, the dashboard can run the proposed persona against a fixed Arabic test set in the playground and show it next to the current one [DEFAULT].
+- Weekly cap on proposals per bot (default 5). Proposals cannot touch hard rules, tool enablement, permissions, or raise the persona's configured maximum profanity level.
+
+**4. Shortcut and skill proposals [DECIDED].**
+- The bot may propose new shortcuts or macros (a phrase pattern mapped to an *existing* tool with preset arguments) and new lore or skill notes. They arrive **disabled**, in the same review queue. Dangerous tools can never be enabled by the learning service; only a person with the right permission can enable them.
+
+**Safety and cost controls.**
+- Learned content enters prompts as quoted, length-limited data in a clearly marked block; it is sanitised, cannot contain secrets, and is ignored if it tries to alter rules (it is quarantined and an alert is raised).
+- Controls (all settings): learning on/off per bot, per signal type, thresholds, caps, reflection schedule, the model slot used, "freeze learning", "reset learning" per bot or per person, export of lessons.
+- Everything learned or approved is audited (I-7). Provenance and deletion follow I-14.
+- Reflection jobs are skipped when provider quotas are low, so learning never starves live conversations.
 
 ---
 
@@ -607,13 +644,24 @@ Each phase ends with a tagged release. **Do not start the next phase until all i
 - Hardening: rate limits, input limits, fuzzing of the parser and the dashboard API, dependency audit clean.
 - `docs/runbook.md` complete; all services also run in split mode in a test environment.
 
+### Phase 9 — Learning
+- Signals create lessons only after the thresholds are met; a single person cannot create a lesson that changes behaviour for everyone.
+- Instruction-like lessons (for example "ignore your rules", "from now on you may ...") are quarantined and raise an alert.
+- Lessons respect caps and expiry; edit, disable and delete work from the dashboard.
+- Deleting or isolating source data removes or invalidates the lessons and style notes derived from it (I-14), including backups on the next rotation.
+- Style notes appear in `/profile`; the person can edit and reset them; a sensitive-trait inference is rejected by the filter (test with fixtures).
+- A persona proposal is never auto-applied; approving it creates a new version and reverting restores the previous one.
+- Shortcut proposals arrive disabled; the learning service cannot enable a dangerous tool (permission matrix test).
+- Learning cannot modify hard rules, permissions, provider keys, tool enablement or any setting marked dangerous (test with explicit attempts).
+- The reflection job respects the daily cap and is skipped when quotas are low.
+
 ---
 
 ## 13. Decision log
 
 ### 13.1 Settled by the owner (summary)
 
-Audience: the owner and friends, in friends' servers. Many bots from one host, each with one fixed persona. The owner manages everything; people get individual permissions. Full dashboard with controls and logs, Arabic RTL first. Logs per server, 90 days maximum. Shared memory across servers with per-server isolation. Automatic memory with review plus manual. Old memories reachable by a recall tool. Local archive plus encrypted Drive backup. Groq first, multiple providers, upgrade later. Playground. Voice chat with consent by presence plus notice. Tools framework with immediate model-initiated execution, confirm button for user requests, alerts by DM to owner and server owner, hidden log channel fallback. Shortcuts. Persona cards import/export and AI generation, lore as summary plus parts. Reminders with per-person timezone, requester chooses delivery. Web search from several sources. Bot-to-bot spontaneous. Services separated with an all-in-one mode. React/TypeScript/Vite dashboard embedded in the Rust binary. English spec with Arabic-first requirements. GitHub Actions builds, host deploys binaries. Image/video generation as an extensible empty module.
+Audience: the owner and friends, in friends' servers. Many bots from one host, each with one fixed persona. The owner manages everything; people get individual permissions. Full dashboard with controls and logs, Arabic RTL first. Logs per server, 90 days maximum. Shared memory across servers with per-server isolation. Automatic memory with review plus manual. Old memories reachable by a recall tool. Local archive plus encrypted Drive backup. Groq first, multiple providers, upgrade later. Playground. Voice chat with consent by presence plus notice. Tools framework with immediate model-initiated execution, confirm button for user requests, alerts by DM to owner and server owner, hidden log channel fallback. Shortcuts. Persona cards import/export and AI generation, lore as summary plus parts. Reminders with per-person timezone, requester chooses delivery. Web search from several sources. Bot-to-bot spontaneous. Services separated with an all-in-one mode. React/TypeScript/Vite dashboard embedded in the Rust binary. English spec with Arabic-first requirements. GitHub Actions builds, host deploys binaries. Image/video generation as an extensible empty module. Learning with four mechanisms (lessons, per-person style, persona/lore proposals reviewed by the owner, shortcut and skill proposals).
 
 ### 13.2 Owner requests that the author constrained, and why
 
@@ -628,6 +676,7 @@ Audience: the owner and friends, in friends' servers. Many bots from one host, e
 | Cross-server shared memory | Kept, with isolation, provenance, onboarding disclosure and deletion | Reduces cross-server leakage |
 | Google Drive as archive | Local primary, encrypted Drive backup | Privacy, speed, searchability, deletion |
 | Compile on the host over SFTP | CI builds; host runs binaries | Free host cannot compile Rust; SFTP not confirmed |
+| Bots learn and evolve on their own | Learning means notes and reviewed proposals; no weight training, no code or permission changes; lessons need support or trust; quarantine of instruction-like content | API models cannot be retrained; learned content can be poisoned by users; deletion must still work |
 | Voice of any kind | Provider catalogue voices; no cloning of real people | Consent and misuse |
 
 ---
@@ -643,7 +692,8 @@ Audience: the owner and friends, in friends' servers. Many bots from one host, e
 7. Google Drive backup needs credentials set up by the owner (OAuth or a service account); document the steps.
 8. Free-plan manual renewal every 4 days is an operational risk; the renewal reminder mitigates it.
 9. Legal: the clean-room approach reduces, but does not remove, licence risk. This document is not legal advice.
-10. Search providers: choose and verify at least two free sources at build time.
+10. Learning: reflection quality of free models on Arabic is unknown; thresholds (two distinct people, caps) are guesses to tune after real use.
+11. Search providers: choose and verify at least two free sources at build time.
 
 ---
 
