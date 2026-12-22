@@ -8,6 +8,8 @@
 //! Arabic dialect resolution, token budgeting (PRD 8.5), secret redaction (I-5),
 //! and Discord-safe message splitting (PRD 8.4).
 
+pub mod social;
+
 use arabic_text::{detect_dialect_hint, estimate_tokens, keyword_matches, ArabicDialect};
 use core_types::{redact_secrets, BotId, ServiceDescriptor, UserId};
 use discord_adapter::{DiscordError, DiscordPort, InboundMessage, OutboundMessage};
