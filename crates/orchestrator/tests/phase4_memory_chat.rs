@@ -14,7 +14,7 @@ use orchestrator::{TriggerFilter, TurnEngine, TurnOutcome};
 use persona::{PersonaConfig, PersonaRegistry, ToneProfile};
 use settings::SettingsRegistry;
 use std::sync::{Arc, Mutex};
-use storage::SqliteStorage;
+use storage::{SqliteStorage, StoragePort};
 
 struct FixedClock(u64);
 
