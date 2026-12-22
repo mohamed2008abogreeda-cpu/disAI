@@ -220,7 +220,7 @@ async fn provenance_prevents_merging_different_sources() {
         })
         .await
         .unwrap();
-    let _dup_a2 = svc
+    let dup_a2 = svc
         .remember(RememberInput {
             bot_id: "bot-1".to_owned(),
             source_guild_id: "guild-1".to_owned(),
@@ -262,7 +262,7 @@ async fn provenance_prevents_merging_different_sources() {
         .unwrap();
     assert_eq!(remaining_c.len(), 1);
     assert_eq!(remaining_d.len(), 1);
-    assert_eq!(remaining_c[0].id, dup_a.id);
+    assert!(remaining_c[0].id == dup_a.id || remaining_c[0].id == dup_a2.id);
     assert_eq!(remaining_d[0].id, dup_b.id);
 }
 

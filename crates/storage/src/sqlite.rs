@@ -1700,12 +1700,13 @@ impl StoragePort for SqliteStorage {
 
     async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError> {
         let clamped = if limit <= 0 { 50 } else { limit.min(200) };
-        let rows =
-            sqlx::query("SELECT * FROM backup_run ORDER BY created_at_unix DESC, id DESC LIMIT ?1")
-                .bind(clamped)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(map_sqlx_err)?;
+        let rows = sqlx::query(
+            "SELECT * FROM backup_run ORDER BY created_at_unix DESC, rowid DESC LIMIT ?1",
+        )
+        .bind(clamped)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(BackupRunRecord {
