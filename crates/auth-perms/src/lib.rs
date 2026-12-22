@@ -16,8 +16,10 @@ pub use discord_oauth::{
 };
 pub use permissions::{
     is_owner_only_permission, is_valid_permission, scope_covers, OWNER_ONLY_PERMISSIONS,
-    PERMISSION_CATALOGUE, PERM_ACCOUNTS_INVITE, PERM_LOGS_CONVERSATIONS, PERM_LOGS_ERRORS,
-    PERM_LOGS_STATS, PERM_PERMISSIONS_GRANT, PERM_SECRETS_MANAGE, PERM_SERVER_RETENTION_EDIT,
+    PERMISSION_CATALOGUE, PERM_ACCOUNTS_INVITE, PERM_BOT_CONTROL, PERM_BOT_CREATE, PERM_BOT_VIEW,
+    PERM_LOGS_CONVERSATIONS, PERM_LOGS_ERRORS, PERM_LOGS_STATS, PERM_PERMISSIONS_GRANT,
+    PERM_PERSONA_EDIT, PERM_PERSONA_RESTORE, PERM_PERSONA_VIEW, PERM_PROVIDERS_MANAGE,
+    PERM_SECRETS_MANAGE, PERM_SEND_AS_BOT, PERM_SERVER_RETENTION_EDIT,
 };
 
 use argon2::password_hash::rand_core::OsRng as ArgonOsRng;
@@ -307,6 +309,11 @@ impl AuthPermsService {
             cipher,
             config,
         }
+    }
+
+    /// Returns `true` if the owner account has already been bootstrapped.
+    pub async fn has_owner_account(&self) -> Result<bool, AuthError> {
+        Ok(self.storage.has_owner_account().await?)
     }
 
     /// Bootstraps the initial owner account (allowed only when no owner exists yet).

@@ -22,6 +22,9 @@
     "/api/v1/openapi.json": {
       "get": { "summary": "OpenAPI 3.1 description", "responses": { "200": { "description": "OK" } } }
     },
+    "/api/v1/auth/status": {
+      "get": { "summary": "Check whether the owner account has been bootstrapped", "responses": { "200": { "description": "OK" } } }
+    },
     "/api/v1/auth/bootstrap-owner": {
       "post": { "summary": "Create initial owner account (only when none exists)", "responses": { "201": { "description": "Created" }, "409": { "description": "Owner already exists" } } }
     },
@@ -102,12 +105,56 @@
     "/api/v1/settings": {
       "get": { "summary": "List setting definitions", "responses": { "200": { "description": "OK" } } }
     },
+    "/api/v1/settings/ui": {
+      "get": { "summary": "List setting definitions paired with effective values and editability", "responses": { "200": { "description": "OK" } } }
+    },
     "/api/v1/settings/{key}": {
       "get": { "summary": "Resolve setting value", "responses": { "200": { "description": "OK" } } },
       "put": { "summary": "Update setting (persisted, live-reloaded, audited)", "responses": { "200": { "description": "Updated" } } }
     },
     "/api/v1/settings/{key}/history": {
       "get": { "summary": "List change history for a setting", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/settings/{key}/revert": {
+      "post": { "summary": "Revert a setting to its previous value from history (audited)", "responses": { "200": { "description": "Reverted" } } }
+    },
+    "/api/v1/bots": {
+      "get": { "summary": "List visible bots and live lifecycle state", "responses": { "200": { "description": "OK" } } },
+      "post": { "summary": "Create a new bot with its single fixed persona", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/bots/{bot_id}/start": {
+      "post": { "summary": "Start one bot without affecting siblings", "responses": { "200": { "description": "Started" } } }
+    },
+    "/api/v1/bots/{bot_id}/stop": {
+      "post": { "summary": "Stop one bot without affecting siblings", "responses": { "200": { "description": "Stopped" } } }
+    },
+    "/api/v1/bots/{bot_id}/restart": {
+      "post": { "summary": "Restart one bot without affecting siblings", "responses": { "200": { "description": "Restarted" } } }
+    },
+    "/api/v1/bots/{bot_id}/chains": {
+      "get": { "summary": "Get effective model fallback chains per slot", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/bots/{bot_id}/chains/{slot}": {
+      "put": { "summary": "Update a bot model fallback chain live without restart", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/api/v1/providers": {
+      "get": { "summary": "List registered LLM providers and quota usage", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/bots/{bot_id}/persona": {
+      "get": { "summary": "Get active persona version for a bot", "responses": { "200": { "description": "OK" } } },
+      "put": { "summary": "Update a bot fixed persona (appends a new version)", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/api/v1/bots/{bot_id}/persona/versions": {
+      "get": { "summary": "List persona version history", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/bots/{bot_id}/persona/diff": {
+      "get": { "summary": "Compute field-level diff between two persona versions", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/bots/{bot_id}/persona/restore": {
+      "post": { "summary": "Restore a previous persona version by appending a new version", "responses": { "200": { "description": "Restored" } } }
+    },
+    "/api/v1/bots/{bot_id}/send-as-bot": {
+      "post": { "summary": "Send a redacted, logged, and audited message as a bot", "responses": { "201": { "description": "Sent" } } }
     },
     "/api/v1/audit": {
       "get": { "summary": "Query append-only audit log", "responses": { "200": { "description": "OK" } } }

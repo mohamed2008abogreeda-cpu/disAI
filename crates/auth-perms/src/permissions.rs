@@ -23,6 +23,30 @@ pub const PERM_LOGS_ERRORS: &str = "logs.errors";
 /// Permission required to inspect usage statistics and audit metadata.
 pub const PERM_LOGS_STATS: &str = "logs.stats";
 
+/// Permission required to view bots and their live status.
+pub const PERM_BOT_VIEW: &str = "bot.view";
+
+/// Permission required to start, stop, restart, or switch chains for a bot.
+pub const PERM_BOT_CONTROL: &str = "bot.control";
+
+/// Permission required to register a new bot.
+pub const PERM_BOT_CREATE: &str = "bot.create";
+
+/// Permission required to view a bot's persona and version history.
+pub const PERM_PERSONA_VIEW: &str = "persona.view";
+
+/// Permission required to edit a bot's persona.
+pub const PERM_PERSONA_EDIT: &str = "persona.edit";
+
+/// Permission required to restore a previous persona version.
+pub const PERM_PERSONA_RESTORE: &str = "persona.restore";
+
+/// Permission required to send a message as a bot from the dashboard.
+pub const PERM_SEND_AS_BOT: &str = "send_as_bot";
+
+/// Permission required to manage model providers and fallback chains.
+pub const PERM_PROVIDERS_MANAGE: &str = "providers.manage";
+
 /// Permissions that **only the owner** may ever grant (PRD section 7.10, invariant I-10).
 pub const OWNER_ONLY_PERMISSIONS: &[&str] = &[PERM_PERMISSIONS_GRANT, PERM_LOGS_CONVERSATIONS];
 

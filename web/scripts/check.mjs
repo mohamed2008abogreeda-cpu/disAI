@@ -1,24 +1,45 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 
-const mode = process.argv[2] ?? "build";
-const root = process.cwd();
-const indexHtmlPath = resolve(root, "index.html");
-const mainTsPath = resolve(root, "src/main.ts");
+const mode = process.argv[2] ?? "lint";
 
-if (!existsSync(indexHtmlPath) || !existsSync(mainTsPath)) {
-  throw new Error("missing placeholder frontend source files");
+function walk(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) {
+      out.push(...walk(full));
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
 }
 
-const html = readFileSync(indexHtmlPath, "utf8");
-if (!html.includes('lang="ar"') || !html.includes('dir="rtl"')) {
-  throw new Error("index.html must declare Arabic RTL attributes");
+if (mode === "lint") {
+  const indexHtml = readFileSync("index.html", "utf8");
+  if (!indexHtml.includes('lang="ar"') || !indexHtml.includes('dir="rtl"')) {
+    console.error("index.html must default to Arabic RTL (lang=\"ar\" dir=\"rtl\")");
+    process.exit(1);
+  }
+  if (!existsSync("src/styles.css")) {
+    console.error("src/styles.css missing");
+    process.exit(1);
+  }
+  const files = walk("src").filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+  for (const file of files) {
+    const src = readFileSync(file, "utf8");
+    if (/\bconsole\.log\(/.test(src)) {
+      console.error(`${file}: avoid leftover console.log calls`);
+      process.exit(1);
+    }
+    if (/\b(TODO|FIXME)\b/.test(src) && !/#\d+/.test(src)) {
+      console.error(`${file}: untracked TODO/FIXME without issue number`);
+      process.exit(1);
+    }
+  }
+  console.log(`frontend lint passed (${files.length} source files checked)`);
+} else {
+  console.error(`unknown check mode: ${mode}`);
+  process.exit(1);
 }
-
-if (mode === "build") {
-  const distDir = resolve(root, "dist");
-  mkdirSync(distDir, { recursive: true });
-  copyFileSync(indexHtmlPath, resolve(distDir, "index.html"));
-}
-
-console.log(`frontend placeholder ${mode}: ok`);
