@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core-types",
+    "crates/arabic-text",
     "crates/service-api",
     "crates/storage",
     "crates/discord-adapter",
@@ -30,6 +31,7 @@ publish = false
 
 [workspace.dependencies]
 core-types = { version = "0.1.0", path = "crates/core-types" }
+arabic-text = { version = "0.1.0", path = "crates/arabic-text" }
 service-api = { version = "0.1.0", path = "crates/service-api" }
 storage = { version = "0.1.0", path = "crates/storage" }
 discord-adapter = { version = "0.1.0", path = "crates/discord-adapter" }
@@ -61,6 +63,7 @@ jiff = { version = "0.2", features = ["serde"] }
 prost = "0.13"
 prost-types = "0.13"
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"

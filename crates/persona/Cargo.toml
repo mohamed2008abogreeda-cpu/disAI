@@ -6,5 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+arabic-text = { workspace = true }
 core-types = { workspace = true }
+serde = { workspace = true }
 service-api = { workspace = true }
+thiserror = { workspace = true }
