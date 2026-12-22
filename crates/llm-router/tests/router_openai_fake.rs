@@ -109,12 +109,10 @@ async fn router_honours_429_retry_after_falls_through_and_enforces_quota() {
     let clock = Arc::new(ManualClock::new(1_700_000_000));
     let router = LlmRouter::new(clock.clone());
 
-    let primary = Arc::new(
-        OpenAiCompatProvider::new("primary", primary_url, "fake-key-1").unwrap(),
-    );
-    let fallback = Arc::new(
-        OpenAiCompatProvider::new("fallback", fallback_url, "fake-key-2").unwrap(),
-    );
+    let primary =
+        Arc::new(OpenAiCompatProvider::new("primary", primary_url, "fake-key-1").unwrap());
+    let fallback =
+        Arc::new(OpenAiCompatProvider::new("fallback", fallback_url, "fake-key-2").unwrap());
 
     router
         .register_provider(

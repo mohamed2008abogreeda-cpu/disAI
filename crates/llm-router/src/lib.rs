@@ -531,7 +531,10 @@ impl LlmRouter {
                     provider_id,
                     retry_after_secs,
                 }) => {
-                    let until = self.clock.now_unix().saturating_add(retry_after_secs.max(1));
+                    let until = self
+                        .clock
+                        .now_unix()
+                        .saturating_add(retry_after_secs.max(1));
                     self.set_cooldown(&provider_id, until)?;
                     errors.push(format!(
                         "{provider_id}: rate limited (retry_after={retry_after_secs}s)"

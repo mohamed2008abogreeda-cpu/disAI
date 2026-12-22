@@ -358,9 +358,7 @@ pub fn detect_dialect_hint(text: &str) -> Option<ArabicDialect> {
         return Some(ArabicDialect::Arabizi);
     }
 
-    let has_arabic = norm
-        .chars()
-        .any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+    let has_arabic = norm.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
     if has_arabic {
         return Some(ArabicDialect::Msa);
     }
@@ -451,7 +449,10 @@ mod tests {
 
     #[test]
     fn arabizi_hint_converts_only_word_embedded_digits() {
-        assert_eq!(transliterate_arabizi_hint("ya 3am 30 days"), "ya عam 30 days");
+        assert_eq!(
+            transliterate_arabizi_hint("ya 3am 30 days"),
+            "ya عam 30 days"
+        );
         assert_eq!(transliterate_arabizi_hint("7abibi 5alas"), "حabibi خalas");
     }
 

@@ -77,11 +77,14 @@ pub enum TriggerReason {
     ActiveWindow,
 }
 
+type WindowKey = (BotId, String, UserId);
+type WindowMap = Arc<Mutex<HashMap<WindowKey, u64>>>;
+
 /// Tracks active per-(bot, channel, user) conversation windows (PRD section 7.2).
 #[derive(Clone)]
 pub struct TriggerFilter {
     clock: Arc<dyn Clock>,
-    windows: Arc<Mutex<HashMap<(BotId, String, UserId), u64>>>,
+    windows: WindowMap,
 }
 
 impl TriggerFilter {
@@ -122,7 +125,11 @@ impl TriggerFilter {
         }
 
         let now = self.clock.now_unix();
-        let key = (bot_id.clone(), msg.channel_id.clone(), msg.author_id.clone());
+        let key = (
+            bot_id.clone(),
+            msg.channel_id.clone(),
+            msg.author_id.clone(),
+        );
         let guard = self
             .windows
             .lock()
@@ -241,9 +248,9 @@ fn cap_lines(items: &[String], max_tokens: usize) -> Vec<&str> {
 }
 
 fn total_message_tokens(messages: &[ChatMessage]) -> usize {
-    messages
-        .iter()
-        .fold(0usize, |acc, m| acc.saturating_add(estimate_tokens(&m.content)))
+    messages.iter().fold(0usize, |acc, m| {
+        acc.saturating_add(estimate_tokens(&m.content))
+    })
 }
 
 /// Assembles the prompt in exact PRD v0.2 section 7.2 order:
@@ -592,11 +599,7 @@ impl TurnEngine {
             return Ok(TurnOutcome::Ignored);
         };
 
-        let redact_refs: Vec<&str> = self
-            .secrets_to_redact
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let redact_refs: Vec<&str> = self.secrets_to_redact.iter().map(String::as_str).collect();
 
         self.logs
             .record_conversation_entry(
