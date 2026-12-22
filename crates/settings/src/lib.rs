@@ -1198,7 +1198,10 @@ mod tests {
     fn learning_settings_enforce_i15_supporter_floor() {
         let registry = SettingsRegistry::with_core_defaults().unwrap();
         let default_min = registry
-            .resolve("learning.min_distinct_supporters", &SettingLookup::default())
+            .resolve(
+                "learning.min_distinct_supporters",
+                &SettingLookup::default(),
+            )
             .unwrap();
         assert_eq!(default_min.value, SettingValue::Int(2));
 
