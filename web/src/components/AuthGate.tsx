@@ -26,7 +26,6 @@ export function AuthGate({
   const [tab, setTab] = useState<AuthTab>(initialInvite ? "invite" : "login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [totpCode, setTotpCode] = useState("");
   const [inviteToken, setInviteToken] = useState(initialInvite);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -60,7 +59,6 @@ export function AuthGate({
         body: {
           username,
           password,
-          totp_code: totpCode.trim() || undefined,
           device_label: "dashboard-web",
         },
       });
@@ -163,19 +161,6 @@ export function AuthGate({
               required
             />
           </div>
-
-          {ownerExists && tab === "login" && (
-            <div className="field">
-              <label htmlFor="auth-totp">{t(locale, "totpCode")}</label>
-              <input
-                id="auth-totp"
-                type="text"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value)}
-                placeholder="123456"
-              />
-            </div>
-          )}
 
           <button type="submit" className="btn" disabled={busy}>
             {!ownerExists

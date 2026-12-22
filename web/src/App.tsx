@@ -236,7 +236,6 @@ export function App() {
           <SecurityPage
             locale={locale}
             me={me}
-            onRefreshMe={refreshMe}
             onLoggedOut={() => {
               setCsrfToken(null);
               setMe(null);

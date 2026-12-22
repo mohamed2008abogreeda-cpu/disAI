@@ -1,4 +1,4 @@
-use auth_perms::{totp, AuthConfig, AuthPermsService};
+use auth_perms::{AuthConfig, AuthPermsService};
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
 use dashboard_api::{build_api_router, ApiState, BotFleetController};
@@ -106,52 +106,8 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(login1["totp_enrollment_required"], true);
-    let temp_tok = login1["session_token"].as_str().unwrap();
-
-    // Protected route must be blocked until owner enables mandatory TOTP.
-    let (status, _) = send_json(&app, Method::GET, "/api/v1/secrets", Some(temp_tok), None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Enroll + confirm TOTP.
-    let (status, enroll) = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/auth/totp/enroll",
-        Some(temp_tok),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let secret_b32 = enroll["secret_base32"].as_str().unwrap();
-    let now_secs = jiff::Timestamp::now().as_second().max(0) as u64;
-    let code = totp::generate_code(secret_b32, now_secs).unwrap();
-
-    let (status, _) = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/auth/totp/confirm",
-        Some(temp_tok),
-        Some(json!({ "code": code })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    // Full login with TOTP.
-    let (status, login2) = send_json(
-        &app,
-        Method::POST,
-        "/api/v1/auth/login",
-        None,
-        Some(json!({
-            "username": "foggy",
-            "password": "owner-password-123",
-            "totp_code": code,
-        })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let token = login2["session_token"].as_str().unwrap();
+    assert_eq!(login1["totp_enrollment_required"], false);
+    let token = login1["session_token"].as_str().unwrap();
 
     // 3. Secrets store round-trip; list never leaks value; audit logs access without leaking.
     let (status, _) = send_json(

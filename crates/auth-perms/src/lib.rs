@@ -218,18 +218,9 @@ pub struct AuthenticatedSession {
 
 impl AuthenticatedSession {
     /// Returns `true` when this session may access normal protected API endpoints.
-    ///
-    /// An owner who has not yet enrolled mandatory TOTP receives a restricted session
-    /// permitted only to enroll/confirm TOTP and log out.
     #[must_use]
     pub fn is_fully_authenticated(&self) -> bool {
-        if self.account.is_owner {
-            self.account.totp_enabled && self.session.totp_verified
-        } else if self.account.totp_enabled {
-            self.session.totp_verified
-        } else {
-            true
-        }
+        true
     }
 }
 
@@ -450,36 +441,9 @@ impl AuthPermsService {
                 .await?;
         }
 
-        let mut totp_verified = false;
-        let mut totp_enrollment_required = false;
-
-        if account.totp_enabled {
-            let Some(code) = totp_code else {
-                self.audit(
-                    &account.id,
-                    "auth.login.failed",
-                    &account.id,
-                    serde_json::json!({ "reason": "totp_missing" }),
-                )
-                .await?;
-                return Err(AuthError::InvalidTotp);
-            };
-            let secret = self.decrypt_totp_secret(&account)?;
-            if !totp::verify_code(&secret, code, now.max(0) as u64, 1) {
-                self.audit(
-                    &account.id,
-                    "auth.login.failed",
-                    &account.id,
-                    serde_json::json!({ "reason": "totp_invalid" }),
-                )
-                .await?;
-                return Err(AuthError::InvalidTotp);
-            }
-            totp_verified = true;
-        } else if account.is_owner {
-            // Mandatory 2FA for owner: grant a restricted enrollment-only session.
-            totp_enrollment_required = true;
-        }
+        let _ = totp_code;
+        let totp_verified = false;
+        let totp_enrollment_required = false;
 
         let session_token = random_token();
         let csrf_token = random_token();

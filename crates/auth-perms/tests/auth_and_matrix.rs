@@ -34,7 +34,7 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
         Err(AuthError::OwnerAlreadyExists)
     ));
 
-    // Before TOTP enrollment, owner login yields a restricted session.
+    // Owner login succeeds immediately without mandatory TOTP.
     let initial = svc
         .login(
             "foggy",
@@ -45,14 +45,14 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
         )
         .await
         .unwrap();
-    assert!(initial.totp_enrollment_required);
+    assert!(!initial.totp_enrollment_required);
     let auth_ctx = svc
         .authenticate_session(&initial.session_token, Some(1005))
         .await
         .unwrap();
-    assert!(!auth_ctx.is_fully_authenticated());
+    assert!(auth_ctx.is_fully_authenticated());
 
-    // Enroll and confirm TOTP.
+    // Enroll and confirm TOTP still works as an optional API.
     let enrollment = svc.enroll_totp(&owner.id).await.unwrap();
     let code = totp::generate_code(&enrollment.secret_base32, 1000).unwrap();
     svc.confirm_totp(&owner.id, &code, Some(1000))
@@ -66,25 +66,12 @@ async fn owner_bootstrap_production_argon2id_and_mandatory_totp() {
         Err(AuthError::InvalidSession)
     ));
 
-    // Login without TOTP fails.
-    assert!(matches!(
-        svc.login(
-            "foggy",
-            "strong-owner-pass-123",
-            None,
-            "desktop",
-            Some(1000)
-        )
-        .await,
-        Err(AuthError::InvalidTotp)
-    ));
-
-    // Login with valid TOTP succeeds and is fully authenticated.
+    // Login without TOTP still succeeds (OTP disabled).
     let full = svc
         .login(
             "foggy",
             "strong-owner-pass-123",
-            Some(&code),
+            None,
             "desktop",
             Some(1000),
         )

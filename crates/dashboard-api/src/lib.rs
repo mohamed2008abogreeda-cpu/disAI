@@ -575,7 +575,7 @@ async fn me_handler(
     Ok(Json(json!({
         "account": auth_perms::AccountSummary::from(&ctx.account),
         "session": auth_perms::SessionSummary::from(&ctx.session),
-        "totp_enrollment_required": ctx.account.is_owner && !ctx.account.totp_enabled,
+        "totp_enrollment_required": false,
         "grants": grants,
     })))
 }

@@ -7,18 +7,14 @@ import type { AccountSummary, Locale, MeResponse, SessionSummary } from "../type
 interface SecurityPageProps {
   locale: Locale;
   me: MeResponse;
-  onRefreshMe: () => Promise<void>;
   onLoggedOut: () => void;
 }
 
-export function SecurityPage({ locale, me, onRefreshMe, onLoggedOut }: SecurityPageProps) {
+export function SecurityPage({ locale, me, onLoggedOut }: SecurityPageProps) {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
   const [catalogue, setCatalogue] = useState<string[]>([]);
   const [inviteOut, setInviteOut] = useState<string | null>(null);
-  const [totpSecret, setTotpSecret] = useState<string | null>(null);
-  const [totpUri, setTotpUri] = useState<string | null>(null);
-  const [totpCode, setTotpCode] = useState("");
   const [grantAccount, setGrantAccount] = useState("");
   const [grantPerm, setGrantPerm] = useState("bot.view");
   const [grantScopeType, setGrantScopeType] = useState<"global" | "bot" | "server">("global");
@@ -30,7 +26,6 @@ export function SecurityPage({ locale, me, onRefreshMe, onLoggedOut }: SecurityP
   const canGrant = hasPermission(me, "permissions.grant", { type: "global" });
 
   async function refresh() {
-    if (me.totp_enrollment_required) return;
     try {
       const sess = await apiRequest<SessionSummary[]>("/api/v1/auth/sessions");
       setSessions(sess);
@@ -50,39 +45,7 @@ export function SecurityPage({ locale, me, onRefreshMe, onLoggedOut }: SecurityP
 
   useEffect(() => {
     void refresh();
-  }, [me.totp_enrollment_required]);
-
-  async function handleEnrollTotp() {
-    setError(null);
-    try {
-      const res = await apiRequest<{ secret_base32: string; otpauth_uri: string }>(
-        "/api/v1/auth/totp/enroll",
-        { method: "POST" },
-      );
-      setTotpSecret(res.secret_base32);
-      setTotpUri(res.otpauth_uri);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function handleConfirmTotp(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    try {
-      await apiRequest("/api/v1/auth/totp/confirm", {
-        method: "POST",
-        body: { code: totpCode.trim() },
-      });
-      setTotpSecret(null);
-      setTotpUri(null);
-      setTotpCode("");
-      setNotice(t(locale, "totpEnabled"));
-      await onRefreshMe();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
+  }, []);
 
   async function handleCreateInvite() {
     setError(null);
@@ -138,9 +101,6 @@ export function SecurityPage({ locale, me, onRefreshMe, onLoggedOut }: SecurityP
 
   return (
     <div className="stack">
-      {me.totp_enrollment_required && (
-        <div className="notice warn">{t(locale, "totpRequiredBanner")}</div>
-      )}
       {error && (
         <div className="notice error">
           {t(locale, "errorPrefix")} {error}
@@ -149,83 +109,45 @@ export function SecurityPage({ locale, me, onRefreshMe, onLoggedOut }: SecurityP
       {notice && <div className="notice">{notice}</div>}
 
       <div className="card stack">
-        <h3 style={{ margin: 0 }}>2FA (TOTP)</h3>
-        {me.account.totp_enabled ? (
-          <span className="badge ok">{t(locale, "totpEnabled")}</span>
-        ) : (
-          <>
-            {!totpSecret ? (
-              <div>
-                <button type="button" className="btn" onClick={() => void handleEnrollTotp()}>
-                  {t(locale, "totpEnroll")}
-                </button>
-              </div>
-            ) : (
-              <form className="stack" onSubmit={handleConfirmTotp}>
-                <div className="mono">{totpSecret}</div>
-                <div className="mono" style={{ wordBreak: "break-all", color: "var(--muted)" }}>
-                  {totpUri}
-                </div>
-                <div className="row">
-                  <input
-                    type="text"
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value)}
-                    placeholder="123456"
-                    required
-                  />
-                  <button type="submit" className="btn">
-                    {t(locale, "totpConfirm")}
-                  </button>
-                </div>
-              </form>
-            )}
-          </>
-        )}
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h3 style={{ margin: 0 }}>{t(locale, "activeSessions")}</h3>
+          <button type="button" className="btn btn-danger" onClick={() => void handleLogoutAll()}>
+            {t(locale, "logoutAll")}
+          </button>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.map((s) => (
+                <tr key={s.id}>
+                  <td className="mono">{s.device_label}</td>
+                  <td>{s.revoked_at_unix ? "revoked" : "active"}</td>
+                  <td>
+                    {!s.revoked_at_unix && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => void handleRevokeSession(s.id)}
+                      >
+                        {t(locale, "revoke")}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {!me.totp_enrollment_required && (
-        <div className="card stack">
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <h3 style={{ margin: 0 }}>{t(locale, "activeSessions")}</h3>
-            <button type="button" className="btn btn-danger" onClick={() => void handleLogoutAll()}>
-              {t(locale, "logoutAll")}
-            </button>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Device</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessions.map((s) => (
-                  <tr key={s.id}>
-                    <td className="mono">{s.device_label}</td>
-                    <td>{s.revoked_at_unix ? "revoked" : "active"}</td>
-                    <td>
-                      {!s.revoked_at_unix && (
-                        <button
-                          type="button"
-                          className="btn btn-secondary"
-                          onClick={() => void handleRevokeSession(s.id)}
-                        >
-                          {t(locale, "revoke")}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {canInvite && !me.totp_enrollment_required && (
+      {canInvite && (
         <div className="card stack">
           <h3 style={{ margin: 0 }}>{t(locale, "createInvite")}</h3>
           <div>
@@ -237,7 +159,7 @@ export function SecurityPage({ locale, me, onRefreshMe, onLoggedOut }: SecurityP
         </div>
       )}
 
-      {canGrant && !me.totp_enrollment_required && (
+      {canGrant && (
         <form className="card stack" onSubmit={handleGrant}>
           <h3 style={{ margin: 0 }}>{t(locale, "grantPermission")}</h3>
           <div className="row">
