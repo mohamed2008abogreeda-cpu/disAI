@@ -62,6 +62,37 @@ pub enum ModelSlot {
     Gating,
 }
 
+impl ModelSlot {
+    /// Returns the canonical snake_case name of this slot.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::MemoryExtraction => "memory_extraction",
+            Self::Vision => "vision",
+            Self::SpeechToText => "speech_to_text",
+            Self::TextToSpeech => "text_to_speech",
+            Self::VoiceChat => "voice_chat",
+            Self::Gating => "gating",
+        }
+    }
+
+    /// Parses a snake_case slot name.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "chat" => Some(Self::Chat),
+            "memory_extraction" => Some(Self::MemoryExtraction),
+            "vision" => Some(Self::Vision),
+            "speech_to_text" => Some(Self::SpeechToText),
+            "text_to_speech" => Some(Self::TextToSpeech),
+            "voice_chat" => Some(Self::VoiceChat),
+            "gating" => Some(Self::Gating),
+            _ => None,
+        }
+    }
+}
+
 /// Queue priority (interactive turns take precedence over background work).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -390,12 +421,22 @@ impl ProviderUsage {
 }
 
 /// Snapshot of quota usage for inspection and metrics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaSnapshot {
     pub rpm_used: u64,
     pub rpd_used: u64,
     pub tpm_used: u64,
     pub cooldown_until_unix: u64,
+}
+
+/// Summary of a registered provider's quotas and current usage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderStatus {
+    pub id: String,
+    pub rpm_limit: u64,
+    pub rpd_limit: u64,
+    pub tpm_limit: u64,
+    pub usage: QuotaSnapshot,
 }
 
 struct RegisteredProvider {
@@ -477,6 +518,48 @@ impl LlmRouter {
         let mut guard = self.inner.lock().map_err(|_| LlmError::LockPoisoned)?;
         guard.bot_chains.insert((bot_id, slot), chain);
         Ok(())
+    }
+
+    /// Returns the effective chain for `(bot_id, slot)` (bot override or default).
+    pub fn get_effective_chain(
+        &self,
+        bot_id: &BotId,
+        slot: ModelSlot,
+    ) -> Result<Vec<ChainTarget>, LlmError> {
+        let guard = self.inner.lock().map_err(|_| LlmError::LockPoisoned)?;
+        Ok(guard
+            .bot_chains
+            .get(&(bot_id.clone(), slot))
+            .or_else(|| guard.default_chains.get(&slot))
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Lists all registered providers with their quotas and live usage snapshots.
+    pub fn list_providers(&self) -> Result<Vec<ProviderStatus>, LlmError> {
+        let now = self.clock.now_unix();
+        let mut guard = self.inner.lock().map_err(|_| LlmError::LockPoisoned)?;
+        let mut items: Vec<ProviderStatus> = guard
+            .providers
+            .iter_mut()
+            .map(|(id, entry)| {
+                entry.usage.roll_windows(now);
+                ProviderStatus {
+                    id: id.clone(),
+                    rpm_limit: entry.quota.rpm_limit,
+                    rpd_limit: entry.quota.rpd_limit,
+                    tpm_limit: entry.quota.tpm_limit,
+                    usage: QuotaSnapshot {
+                        rpm_used: entry.usage.rpm_used,
+                        rpd_used: entry.usage.rpd_used,
+                        tpm_used: entry.usage.tpm_used,
+                        cooldown_until_unix: entry.usage.cooldown_until_unix,
+                    },
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(items)
     }
 
     /// Returns a snapshot of quota counters and cooldown for `provider_id`.

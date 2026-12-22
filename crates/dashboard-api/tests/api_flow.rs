@@ -1,8 +1,11 @@
 use auth_perms::{totp, AuthConfig, AuthPermsService};
 use axum::body::{to_bytes, Body};
 use axum::http::{Method, Request, StatusCode};
-use dashboard_api::{build_api_router, ApiState};
+use dashboard_api::{build_api_router, ApiState, BotFleetController};
+use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
+use llm_router::LlmRouter;
 use logs_audit::LogsAuditService;
+use persona::PersonaRegistry;
 use serde_json::{json, Value};
 use settings::SettingsRegistry;
 use std::sync::Arc;
@@ -22,12 +25,21 @@ async fn setup_app() -> axum::Router {
     ));
     let logs = Arc::new(LogsAuditService::new(storage.clone()));
     let settings = Arc::new(SettingsRegistry::with_core_defaults().unwrap());
+    let discord: Arc<dyn DiscordPort> = Arc::new(InMemoryDiscordFake::new());
+    let bots = Arc::new(BotFleetController::new(
+        BotSupervisor::new(),
+        PersonaRegistry::new(),
+        LlmRouter::with_system_clock(),
+        discord,
+        logs.clone(),
+    ));
     build_api_router(ApiState {
         storage,
         cipher,
         auth,
         logs,
         settings,
+        bots,
         secure_cookies: false,
     })
 }

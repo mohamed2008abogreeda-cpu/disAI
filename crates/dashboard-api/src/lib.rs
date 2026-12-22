@@ -3,16 +3,23 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-//! Phase 1 HTTP/JSON API surface (`axum`) with OpenAPI 3.1 description.
-//!
-//! No web UI is served in Phase 1; every Phase 1 capability is testable via this API.
+//! Phase 1–3 HTTP/JSON API surface (`axum`) with OpenAPI 3.1 description
+//! and embedded React/Vite dashboard static serving.
 
+pub mod fleet_ctrl;
 pub mod openapi;
+pub mod static_ui;
+
+pub use fleet_ctrl::{
+    BotChainsView, BotFleetController, BotSummary, FleetCtrlError, RegisterBotInput,
+};
 
 use auth_perms::{
     AuthError, AuthPermsService, AuthenticatedSession, PresetPermission, OWNER_ONLY_PERMISSIONS,
-    PERMISSION_CATALOGUE, PERM_LOGS_CONVERSATIONS, PERM_LOGS_ERRORS, PERM_LOGS_STATS,
-    PERM_PERMISSIONS_GRANT, PERM_SECRETS_MANAGE, PERM_SERVER_RETENTION_EDIT,
+    PERMISSION_CATALOGUE, PERM_BOT_CONTROL, PERM_BOT_CREATE, PERM_BOT_VIEW,
+    PERM_LOGS_CONVERSATIONS, PERM_LOGS_ERRORS, PERM_LOGS_STATS, PERM_PERMISSIONS_GRANT,
+    PERM_PERSONA_EDIT, PERM_PERSONA_RESTORE, PERM_PERSONA_VIEW, PERM_PROVIDERS_MANAGE,
+    PERM_SECRETS_MANAGE, PERM_SEND_AS_BOT, PERM_SERVER_RETENTION_EDIT,
 };
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE, USER_AGENT};
@@ -21,9 +28,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use core_types::{Scope, ServiceDescriptor};
+use core_types::{BotId, Scope, ServiceDescriptor};
 use jiff::Timestamp;
+use llm_router::{ChainTarget, ModelSlot};
 use logs_audit::{LogsAuditService, LogsError, NewConversationEntry, NewErrorEntry, NewEventEntry};
+use persona::PersonaConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use service_api::StaticHealthBackend;
@@ -52,7 +61,7 @@ pub fn stub_backend() -> StaticHealthBackend {
     StaticHealthBackend::new(DESCRIPTOR, env!("CARGO_PKG_VERSION"), "stub ready")
 }
 
-/// Shared state injected into the Phase 1 HTTP API router.
+/// Shared state injected into the HTTP API router.
 #[derive(Clone)]
 pub struct ApiState {
     pub storage: Arc<dyn StoragePort>,
@@ -60,6 +69,7 @@ pub struct ApiState {
     pub auth: Arc<AuthPermsService>,
     pub logs: Arc<LogsAuditService>,
     pub settings: Arc<SettingsRegistry>,
+    pub bots: Arc<BotFleetController>,
     pub secure_cookies: bool,
 }
 
@@ -68,6 +78,7 @@ pub fn build_api_router(state: ApiState) -> Router {
     Router::new()
         .route("/api/v1/openapi.json", get(openapi_handler))
         // Auth & sessions
+        .route("/api/v1/auth/status", get(auth_status_handler))
         .route(
             "/api/v1/auth/bootstrap-owner",
             post(bootstrap_owner_handler),
@@ -131,8 +142,43 @@ pub fn build_api_router(state: ApiState) -> Router {
             put(put_secret_handler).delete(delete_secret_handler),
         )
         .route("/api/v1/secrets/{name}/reveal", get(reveal_secret_handler))
+        // Bots, model chains, providers, persona & send-as-bot (Phase 3)
+        .route(
+            "/api/v1/bots",
+            get(list_bots_handler).post(create_bot_handler),
+        )
+        .route("/api/v1/bots/{bot_id}/start", post(start_bot_handler))
+        .route("/api/v1/bots/{bot_id}/stop", post(stop_bot_handler))
+        .route("/api/v1/bots/{bot_id}/restart", post(restart_bot_handler))
+        .route("/api/v1/bots/{bot_id}/chains", get(get_bot_chains_handler))
+        .route(
+            "/api/v1/bots/{bot_id}/chains/{slot}",
+            put(put_bot_chain_handler),
+        )
+        .route("/api/v1/providers", get(list_providers_handler))
+        .route(
+            "/api/v1/bots/{bot_id}/persona",
+            get(get_persona_handler).put(put_persona_handler),
+        )
+        .route(
+            "/api/v1/bots/{bot_id}/persona/versions",
+            get(list_persona_versions_handler),
+        )
+        .route(
+            "/api/v1/bots/{bot_id}/persona/diff",
+            get(diff_persona_versions_handler),
+        )
+        .route(
+            "/api/v1/bots/{bot_id}/persona/restore",
+            post(restore_persona_handler),
+        )
+        .route(
+            "/api/v1/bots/{bot_id}/send-as-bot",
+            post(send_as_bot_handler),
+        )
         // Settings
         .route("/api/v1/settings", get(list_settings_handler))
+        .route("/api/v1/settings/ui", get(list_settings_ui_handler))
         .route(
             "/api/v1/settings/{key}",
             get(get_setting_handler).put(put_setting_handler),
@@ -140,6 +186,10 @@ pub fn build_api_router(state: ApiState) -> Router {
         .route(
             "/api/v1/settings/{key}/history",
             get(setting_history_handler),
+        )
+        .route(
+            "/api/v1/settings/{key}/revert",
+            post(revert_setting_handler),
         )
         // Audit, logs, tombstones, retention
         .route("/api/v1/audit", get(list_audit_handler))
@@ -179,6 +229,12 @@ async fn security_headers(req: Request, next: Next) -> Response {
     );
     headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+        ),
+    );
     resp
 }
 
@@ -303,6 +359,40 @@ impl From<StorageError> for ApiError {
     }
 }
 
+impl From<FleetCtrlError> for ApiError {
+    fn from(err: FleetCtrlError) -> Self {
+        match err {
+            FleetCtrlError::BotNotFound(_) => {
+                Self::new(StatusCode::NOT_FOUND, "bot_not_found", err.to_string())
+            }
+            FleetCtrlError::BotAlreadyExists(_) => {
+                Self::new(StatusCode::CONFLICT, "bot_already_exists", err.to_string())
+            }
+            FleetCtrlError::InvalidArgument(_)
+            | FleetCtrlError::Persona(persona::PersonaError::InvalidProfanityLevel(_))
+            | FleetCtrlError::Persona(persona::PersonaError::CannotSwitchPersona { .. })
+            | FleetCtrlError::Persona(persona::PersonaError::FixedPersonaAlreadyBound { .. }) => {
+                Self::new(StatusCode::BAD_REQUEST, "invalid_argument", err.to_string())
+            }
+            FleetCtrlError::Persona(persona::PersonaError::NotFound(_))
+            | FleetCtrlError::Persona(persona::PersonaError::VersionNotFound { .. }) => {
+                Self::new(StatusCode::NOT_FOUND, "not_found", err.to_string())
+            }
+            FleetCtrlError::Discord(discord_adapter::DiscordError::BotNotFound(_)) => {
+                Self::new(StatusCode::NOT_FOUND, "bot_not_found", err.to_string())
+            }
+            FleetCtrlError::Discord(discord_adapter::DiscordError::BotAlreadyRegistered(_)) => {
+                Self::new(StatusCode::CONFLICT, "conflict", err.to_string())
+            }
+            _ => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "fleet_error",
+                err.to_string(),
+            ),
+        }
+    }
+}
+
 async fn authenticate(
     state: &ApiState,
     headers: &HeaderMap,
@@ -377,6 +467,11 @@ fn session_cookie_header(token: &str, secure: bool, max_age_secs: i64) -> String
 
 async fn openapi_handler() -> Json<Value> {
     Json(openapi::openapi_document())
+}
+
+async fn auth_status_handler(State(state): State<ApiState>) -> Result<impl IntoResponse, ApiError> {
+    let owner_exists = state.auth.has_owner_account().await?;
+    Ok(Json(json!({ "owner_exists": owner_exists })))
 }
 
 #[derive(Deserialize)]
@@ -981,7 +1076,7 @@ async fn list_audit_handler(
     Query(query): Query<AuditQueryParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
-    let allowed = state
+    let global_allowed = state
         .auth
         .check_permission(&ctx.account.id, PERM_LOGS_STATS, &Scope::Global)
         .await?
@@ -989,9 +1084,22 @@ async fn list_audit_handler(
             .auth
             .check_permission(&ctx.account.id, PERM_LOGS_ERRORS, &Scope::Global)
             .await?;
-    if !allowed {
+    let server_owner_allowed = if let Some(target_guild) = query.target.as_deref() {
+        let scope = Scope::Server(target_guild.to_owned());
+        state
+            .auth
+            .check_permission(&ctx.account.id, PERM_LOGS_STATS, &scope)
+            .await?
+            || state
+                .auth
+                .check_permission(&ctx.account.id, PERM_LOGS_CONVERSATIONS, &scope)
+                .await?
+    } else {
+        false
+    };
+    if !global_allowed && !server_owner_allowed {
         return Err(ApiError::from(AuthError::PermissionDenied(
-            "requires logs.stats or logs.errors".to_owned(),
+            "requires logs.stats, logs.errors, or server-scoped logs.conversations".to_owned(),
         )));
     }
     let rows = state
@@ -1122,6 +1230,10 @@ async fn record_error_handler(
 struct GuildFilterQuery {
     guild_id: Option<String>,
     channel_id: Option<String>,
+    bot_id: Option<String>,
+    direction: Option<String>,
+    search: Option<String>,
+    include_dm: Option<bool>,
     limit: Option<i64>,
 }
 
@@ -1161,11 +1273,38 @@ async fn view_conversations_handler(
             &ctx.account.id,
             query.guild_id.as_deref(),
             query.channel_id.as_deref(),
-            false,
+            query.include_dm.unwrap_or(false),
             query.limit.unwrap_or(100),
         )
         .await?;
-    Ok(Json(entries))
+    let bot_filter = query
+        .bot_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let dir_filter = query
+        .direction
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let search_norm = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(arabic_text::normalize_for_matching);
+
+    let filtered: Vec<_> = entries
+        .into_iter()
+        .filter(|e| bot_filter.is_none_or(|b| e.bot_id == b))
+        .filter(|e| dir_filter.is_none_or(|d| e.direction == d))
+        .filter(|e| {
+            search_norm
+                .as_deref()
+                .is_none_or(|q| arabic_text::normalize_for_matching(&e.content).contains(q))
+        })
+        .collect();
+    Ok(Json(filtered))
 }
 
 #[derive(Deserialize)]
@@ -1327,4 +1466,438 @@ async fn run_retention_handler(
         .run_retention_purge(Timestamp::now().as_second())
         .await?;
     Ok(Json(report))
+}
+
+// --- Phase 3: Bots, model chains, providers, persona, send-as-bot, settings UI ---
+
+async fn list_bots_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let has_global = state
+        .auth
+        .check_permission(&ctx.account.id, PERM_BOT_VIEW, &Scope::Global)
+        .await?;
+    let bots = state.bots.list_bots().await?;
+    if has_global {
+        return Ok(Json(bots));
+    }
+    let mut visible = Vec::new();
+    for bot in bots {
+        if state
+            .auth
+            .check_permission(
+                &ctx.account.id,
+                PERM_BOT_VIEW,
+                &Scope::Bot(bot.bot_id.clone()),
+            )
+            .await?
+        {
+            visible.push(bot);
+        }
+    }
+    if visible.is_empty() {
+        return Err(ApiError::from(AuthError::PermissionDenied(
+            "requires bot.view".to_owned(),
+        )));
+    }
+    Ok(Json(visible))
+}
+
+async fn create_bot_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(body): Json<RegisterBotInput>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    state
+        .auth
+        .require_permission(&ctx.account.id, PERM_BOT_CREATE, &Scope::Global)
+        .await?;
+    let summary = state.bots.register_bot(body, &ctx.account.id).await?;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+async fn start_bot_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_BOT_CONTROL,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let summary = state
+        .bots
+        .start_bot(&BotId::new(bot_id), &ctx.account.id)
+        .await?;
+    Ok(Json(summary))
+}
+
+async fn stop_bot_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_BOT_CONTROL,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let summary = state
+        .bots
+        .stop_bot(&BotId::new(bot_id), &ctx.account.id)
+        .await?;
+    Ok(Json(summary))
+}
+
+async fn restart_bot_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_BOT_CONTROL,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let summary = state
+        .bots
+        .restart_bot(&BotId::new(bot_id), &ctx.account.id)
+        .await?;
+    Ok(Json(summary))
+}
+
+async fn get_bot_chains_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    state
+        .auth
+        .require_permission(&ctx.account.id, PERM_BOT_VIEW, &Scope::Bot(bot_id.clone()))
+        .await?;
+    Ok(Json(state.bots.get_chains(&BotId::new(bot_id))?))
+}
+
+#[derive(Deserialize)]
+struct SetChainBody {
+    chain: Vec<ChainTarget>,
+}
+
+async fn put_bot_chain_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path((bot_id, slot_str)): Path<(String, String)>,
+    Json(body): Json<SetChainBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::PUT, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_BOT_CONTROL,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let slot = ModelSlot::parse(&slot_str).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_model_slot",
+            format!("unknown model slot '{slot_str}'"),
+        )
+    })?;
+    let view = state
+        .bots
+        .set_chain(&BotId::new(bot_id), slot, body.chain, &ctx.account.id)
+        .await?;
+    Ok(Json(view))
+}
+
+async fn list_providers_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let allowed = state
+        .auth
+        .check_permission(&ctx.account.id, PERM_BOT_VIEW, &Scope::Global)
+        .await?
+        || state
+            .auth
+            .check_permission(&ctx.account.id, PERM_PROVIDERS_MANAGE, &Scope::Global)
+            .await?;
+    if !allowed {
+        return Err(ApiError::from(AuthError::PermissionDenied(
+            "requires bot.view or providers.manage".to_owned(),
+        )));
+    }
+    Ok(Json(state.bots.list_providers()?))
+}
+
+async fn get_persona_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_PERSONA_VIEW,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    Ok(Json(state.bots.get_persona(&BotId::new(bot_id))?))
+}
+
+async fn put_persona_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+    Json(config): Json<PersonaConfig>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::PUT, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_PERSONA_EDIT,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let ver = state
+        .bots
+        .update_persona(&BotId::new(bot_id), config, &ctx.account.id)
+        .await?;
+    Ok(Json(ver))
+}
+
+async fn list_persona_versions_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_PERSONA_VIEW,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    Ok(Json(state.bots.list_persona_versions(&BotId::new(bot_id))?))
+}
+
+#[derive(Deserialize)]
+struct PersonaDiffQuery {
+    from: u64,
+    to: u64,
+}
+
+async fn diff_persona_versions_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+    Query(query): Query<PersonaDiffQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_PERSONA_VIEW,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    Ok(Json(state.bots.diff_persona_versions(
+        &BotId::new(bot_id),
+        query.from,
+        query.to,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct RestorePersonaBody {
+    version: u64,
+}
+
+async fn restore_persona_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+    Json(body): Json<RestorePersonaBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_PERSONA_RESTORE,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let ver = state
+        .bots
+        .restore_persona(&BotId::new(bot_id), body.version, &ctx.account.id)
+        .await?;
+    Ok(Json(ver))
+}
+
+#[derive(Deserialize)]
+struct SendAsBotBody {
+    guild_id: String,
+    channel_id: String,
+    content: String,
+}
+
+async fn send_as_bot_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(bot_id): Path<String>,
+    Json(body): Json<SendAsBotBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_SEND_AS_BOT,
+            &Scope::Bot(bot_id.clone()),
+        )
+        .await?;
+    let message_id = state
+        .bots
+        .send_as_bot(
+            &BotId::new(bot_id),
+            &body.guild_id,
+            &body.channel_id,
+            &body.content,
+            &ctx.account.id,
+        )
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "message_id": message_id })),
+    ))
+}
+
+async fn list_settings_ui_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Query(query): Query<SettingLookupQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let defs = state.settings.list_definitions("")?;
+    let lookup = SettingLookup {
+        user_id: query.user_id,
+        server_id: query.server_id,
+        bot_id: query.bot_id,
+    };
+    let mut items = Vec::with_capacity(defs.len());
+    for def in defs {
+        let resolved = state.settings.resolve(&def.key, &lookup)?;
+        let can_edit = state
+            .auth
+            .check_permission(&ctx.account.id, &def.permission, &Scope::Global)
+            .await?;
+        items.push(json!({
+            "definition": def,
+            "current_value": resolved.value,
+            "resolved_scope": resolved.resolved_scope,
+            "can_edit": can_edit,
+        }));
+    }
+    Ok(Json(items))
+}
+
+#[derive(Deserialize)]
+struct RevertSettingBody {
+    history_id: String,
+}
+
+async fn revert_setting_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Path(key): Path<String>,
+    Json(body): Json<RevertSettingBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
+    let def = state
+        .settings
+        .get_definition(&key)?
+        .ok_or_else(|| SettingsError::UnknownKey(key.clone()))?;
+    let history = state.storage.list_setting_history(Some(&key)).await?;
+    let entry = history
+        .into_iter()
+        .find(|h| h.id == body.history_id)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "history_not_found",
+                format!("setting history entry '{}' not found", body.history_id),
+            )
+        })?;
+    state
+        .auth
+        .require_permission(&ctx.account.id, &def.permission, &entry.scope)
+        .await?;
+
+    if let Some(prev_raw) = entry.previous_value_json {
+        let typed =
+            SettingValue::from_json_for_type(&prev_raw, &def.value_type).map_err(|reason| {
+                SettingsError::Validation {
+                    key: key.clone(),
+                    reason,
+                }
+            })?;
+        let record = state
+            .settings
+            .set_persisted(
+                state.storage.as_ref(),
+                &key,
+                entry.scope.clone(),
+                typed,
+                ctx.account.id.clone(),
+            )
+            .await?;
+        state
+            .logs
+            .append_audit(
+                &ctx.account.id,
+                "settings.revert",
+                &key,
+                &json!({
+                    "reverted_from_history_id": body.history_id,
+                    "scope": entry.scope,
+                })
+                .to_string(),
+                &[],
+            )
+            .await?;
+        Ok(Json(json!({ "reverted": true, "record": record })))
+    } else {
+        let record = state
+            .settings
+            .reset_persisted(state.storage.as_ref(), &key, entry.scope, ctx.account.id)
+            .await?;
+        Ok(Json(json!({ "reverted": true, "record": record })))
+    }
 }

@@ -299,6 +299,22 @@ impl BotSupervisor {
             restarts: m.restarts.load(Ordering::SeqCst),
         })
     }
+
+    /// Returns lifecycle statuses for all registered bots sorted by bot ID.
+    #[must_use]
+    pub fn list_statuses(&self) -> Vec<BotStatus> {
+        let mut items: Vec<BotStatus> = self
+            .bots
+            .iter()
+            .map(|(bot_id, m)| BotStatus {
+                bot_id: bot_id.clone(),
+                running: m.running.load(Ordering::SeqCst),
+                restarts: m.restarts.load(Ordering::SeqCst),
+            })
+            .collect();
+        items.sort_by(|a, b| a.bot_id.as_str().cmp(b.bot_id.as_str()));
+        items
+    }
 }
 
 #[cfg(test)]

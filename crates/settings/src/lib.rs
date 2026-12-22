@@ -589,6 +589,59 @@ impl SettingsRegistry {
 
         Ok(record)
     }
+
+    /// Clears a scoped override, persists deletion and history, and writes an audit event.
+    pub async fn reset_persisted(
+        &self,
+        storage: &dyn StoragePort,
+        key: &str,
+        scope: Scope,
+        updated_by: impl Into<String>,
+    ) -> Result<Option<SettingChangeRecord>, SettingsError> {
+        let actor = updated_by.into();
+        let Some(record) = self.reset(key, scope.clone(), actor.clone())? else {
+            return Ok(None);
+        };
+        let prev_json = record
+            .previous_value
+            .as_ref()
+            .map(SettingValue::to_json)
+            .transpose()
+            .map_err(|e| SettingsError::Validation {
+                key: key.to_owned(),
+                reason: e.to_string(),
+            })?;
+        let now = record.updated_at.as_second();
+        storage.delete_setting_value(key, &scope).await?;
+        storage
+            .insert_setting_history(&SettingHistoryRecord {
+                id: record.id.to_string(),
+                key: key.to_owned(),
+                scope: scope.clone(),
+                previous_value_json: prev_json.clone(),
+                new_value_json: None,
+                updated_by: actor.clone(),
+                updated_at_unix: now,
+            })
+            .await?;
+        let detail = serde_json::json!({
+            "scope": scope,
+            "previous": prev_json,
+            "new": serde_json::Value::Null,
+        })
+        .to_string();
+        storage
+            .append_audit_event(&AuditEventRecord {
+                id: Uuid::new_v4().to_string(),
+                actor_id: actor,
+                action: "settings.revert".to_owned(),
+                target: key.to_owned(),
+                detail_json: detail,
+                created_at_unix: now,
+            })
+            .await?;
+        Ok(Some(record))
+    }
 }
 
 impl Default for SettingsRegistry {

@@ -65,6 +65,10 @@ pub enum PersonaError {
     #[error("no persona bound to bot '{0}'")]
     NotFound(String),
 
+    /// Requested persona version does not exist.
+    #[error("persona version {version} not found for bot '{bot_id}'")]
+    VersionNotFound { bot_id: String, version: u64 },
+
     /// Profanity level outside `0..=3`.
     #[error("invalid profanity level {0}: must be within 0..=3")]
     InvalidProfanityLevel(u8),
@@ -184,6 +188,14 @@ impl PersonaConfig {
     }
 }
 
+/// Field-level difference between two persona versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaFieldDiff {
+    pub field: String,
+    pub before: String,
+    pub after: String,
+}
+
 /// Versioned snapshot of a persona configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonaVersion {
@@ -288,6 +300,176 @@ impl PersonaRegistry {
             .cloned()
             .ok_or_else(|| PersonaError::NotFound(bot_id.to_string()))
     }
+
+    /// Returns a specific persona version for `bot_id`, if it exists.
+    pub fn get_version(
+        &self,
+        bot_id: &BotId,
+        version: u64,
+    ) -> Result<Option<PersonaVersion>, PersonaError> {
+        let guard = self.inner.read().map_err(|_| PersonaError::LockPoisoned)?;
+        Ok(guard
+            .versions
+            .get(bot_id)
+            .and_then(|h| h.iter().find(|v| v.version == version).cloned()))
+    }
+
+    /// Restores a previous persona version by appending a new version with its config.
+    pub fn restore_version(
+        &self,
+        bot_id: &BotId,
+        target_version: u64,
+        restored_by: impl Into<String>,
+    ) -> Result<PersonaVersion, PersonaError> {
+        let mut guard = self.inner.write().map_err(|_| PersonaError::LockPoisoned)?;
+        let history = guard
+            .versions
+            .get_mut(bot_id)
+            .ok_or_else(|| PersonaError::NotFound(bot_id.to_string()))?;
+        let target_cfg = history
+            .iter()
+            .find(|v| v.version == target_version)
+            .map(|v| v.config.clone())
+            .ok_or_else(|| PersonaError::VersionNotFound {
+                bot_id: bot_id.to_string(),
+                version: target_version,
+            })?;
+        let next_ver = history.last().map_or(1, |v| v.version.saturating_add(1));
+        let next = PersonaVersion {
+            version: next_ver,
+            updated_by: restored_by.into(),
+            config: target_cfg,
+        };
+        history.push(next.clone());
+        Ok(next)
+    }
+
+    /// Computes field-level diffs between two persona versions for `bot_id`.
+    pub fn diff_versions(
+        &self,
+        bot_id: &BotId,
+        from_version: u64,
+        to_version: u64,
+    ) -> Result<Vec<PersonaFieldDiff>, PersonaError> {
+        let guard = self.inner.read().map_err(|_| PersonaError::LockPoisoned)?;
+        let history = guard
+            .versions
+            .get(bot_id)
+            .ok_or_else(|| PersonaError::NotFound(bot_id.to_string()))?;
+        let from = history
+            .iter()
+            .find(|v| v.version == from_version)
+            .ok_or_else(|| PersonaError::VersionNotFound {
+                bot_id: bot_id.to_string(),
+                version: from_version,
+            })?;
+        let to = history
+            .iter()
+            .find(|v| v.version == to_version)
+            .ok_or_else(|| PersonaError::VersionNotFound {
+                bot_id: bot_id.to_string(),
+                version: to_version,
+            })?;
+        Ok(compute_persona_diff(&from.config, &to.config))
+    }
+}
+
+fn push_diff(out: &mut Vec<PersonaFieldDiff>, field: &str, before: String, after: String) {
+    if before != after {
+        out.push(PersonaFieldDiff {
+            field: field.to_owned(),
+            before,
+            after,
+        });
+    }
+}
+
+fn compute_persona_diff(a: &PersonaConfig, b: &PersonaConfig) -> Vec<PersonaFieldDiff> {
+    let mut diffs = Vec::new();
+    push_diff(&mut diffs, "name", a.name.clone(), b.name.clone());
+    push_diff(
+        &mut diffs,
+        "description",
+        a.description.clone(),
+        b.description.clone(),
+    );
+    push_diff(
+        &mut diffs,
+        "description_enabled",
+        a.description_enabled.to_string(),
+        b.description_enabled.to_string(),
+    );
+    push_diff(
+        &mut diffs,
+        "personality",
+        a.personality.clone(),
+        b.personality.clone(),
+    );
+    push_diff(
+        &mut diffs,
+        "personality_enabled",
+        a.personality_enabled.to_string(),
+        b.personality_enabled.to_string(),
+    );
+    push_diff(
+        &mut diffs,
+        "speech_style",
+        a.speech_style.clone(),
+        b.speech_style.clone(),
+    );
+    push_diff(
+        &mut diffs,
+        "speech_style_enabled",
+        a.speech_style_enabled.to_string(),
+        b.speech_style_enabled.to_string(),
+    );
+    push_diff(
+        &mut diffs,
+        "pinned_dialect",
+        a.pinned_dialect
+            .map_or_else(|| "auto".to_owned(), |d| d.as_str().to_owned()),
+        b.pinned_dialect
+            .map_or_else(|| "auto".to_owned(), |d| d.as_str().to_owned()),
+    );
+    push_diff(
+        &mut diffs,
+        "tone_profile",
+        a.tone_profile.as_str().to_owned(),
+        b.tone_profile.as_str().to_owned(),
+    );
+    push_diff(
+        &mut diffs,
+        "profanity_level",
+        a.profanity_level.to_string(),
+        b.profanity_level.to_string(),
+    );
+    push_diff(
+        &mut diffs,
+        "greeting_message",
+        a.greeting_message.clone(),
+        b.greeting_message.clone(),
+    );
+    push_diff(
+        &mut diffs,
+        "trigger_words",
+        a.trigger_words.join(", "),
+        b.trigger_words.join(", "),
+    );
+    push_diff(
+        &mut diffs,
+        "lore_enabled",
+        a.lore_enabled.to_string(),
+        b.lore_enabled.to_string(),
+    );
+    if a.lore != b.lore {
+        push_diff(
+            &mut diffs,
+            "lore_count",
+            a.lore.len().to_string(),
+            b.lore.len().to_string(),
+        );
+    }
+    diffs
 }
 
 #[cfg(test)]

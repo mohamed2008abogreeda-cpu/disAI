@@ -14,8 +14,11 @@ use axum::routing::get;
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
 use core_types::{ProfileMode, Scope, ServiceHealth, ServiceState};
-use dashboard_api::{build_api_router, ApiState};
+use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController};
+use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
+use llm_router::LlmRouter;
 use logs_audit::LogsAuditService;
+use persona::PersonaRegistry;
 use serde::Serialize;
 use service_api::{
     HealthBackend, InProcessServiceClient, InProcessSettingsClient, ServiceClient, SettingsClient,
@@ -161,6 +164,14 @@ async fn init_state(
         AuthConfig::default(),
     ));
     let logs_backend = Arc::new(LogsAuditService::new(Arc::clone(&storage)));
+    let discord_port: Arc<dyn DiscordPort> = Arc::new(InMemoryDiscordFake::new());
+    let bots_ctrl = Arc::new(BotFleetController::new(
+        BotSupervisor::new(),
+        PersonaRegistry::new(),
+        LlmRouter::with_system_clock(),
+        discord_port,
+        Arc::clone(&logs_backend),
+    ));
 
     let services: Vec<Arc<dyn ServiceClient>> = vec![
         Arc::new(InProcessServiceClient::new(settings_backend)),
@@ -205,6 +216,7 @@ async fn init_state(
         auth: auth_backend,
         logs: Arc::clone(&logs_backend),
         settings: registry,
+        bots: bots_ctrl,
         secure_cookies: !dev_mode,
     };
 
@@ -224,6 +236,7 @@ fn build_router(state: AppState) -> Router {
         .route("/metrics", get(metrics_handler))
         .with_state(state)
         .merge(api_router)
+        .fallback(static_ui::fallback_handler)
 }
 
 async fn healthz_handler(State(state): State<AppState>) -> impl IntoResponse {

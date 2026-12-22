@@ -89,7 +89,7 @@ jobs:
       - run: cargo test --workspace
 
   frontend:
-    name: Frontend Placeholder
+    name: Dashboard Frontend
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -99,10 +99,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - run: npm ci --no-audit --no-fund
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Upload built dashboard assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-dist
+          path: web/dist
+          retention-days: 1
 
   security:
     name: Security & Licenses
@@ -137,9 +144,15 @@ jobs:
 
   build-musl:
     name: Build Static Musl Binary
+    needs: [frontend]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Download built dashboard assets
+        uses: actions/download-artifact@v4
+        with:
+          name: dashboard-dist
+          path: web/dist
       - name: Install musl-tools and protobuf compiler
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools protobuf-compiler
       - uses: dtolnay/rust-toolchain@master
