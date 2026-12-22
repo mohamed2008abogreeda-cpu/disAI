@@ -4,8 +4,8 @@ use service_api::{
     ForgetMeRes, GetSettingReq, GetSettingRes, GrpcMemoryClient, GrpcMemoryServer,
     GrpcSettingsClient, GrpcSettingsServer, GuildIsolationRes, HealthBackend,
     InProcessMemoryClient, InProcessSettingsClient, MemoryBackend, MemoryClient, MemoryDto,
-    ProfileDto, RecallReq, RememberReq, ServiceClient, ServiceError, SetSettingReq,
-    SetSettingRes, SettingMeta, SettingsBackend, SettingsClient,
+    ProfileDto, RecallReq, RememberReq, ServiceClient, ServiceError, SetSettingReq, SetSettingRes,
+    SettingMeta, SettingsBackend, SettingsClient,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -263,9 +263,7 @@ impl MemoryBackend for FakeMemoryBackend {
         let guard = self.memories.lock().await;
         Ok(guard
             .iter()
-            .filter(|m| {
-                (shared && m.scope == "shared") || m.source_guild_id == req.guild_id
-            })
+            .filter(|m| (shared && m.scope == "shared") || m.source_guild_id == req.guild_id)
             .filter(|m| m.text.contains(&req.query))
             .take(req.limit as usize)
             .cloned()

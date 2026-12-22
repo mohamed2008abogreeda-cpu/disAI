@@ -489,14 +489,12 @@ impl MemoryService {
         self.check_text_safe(text)?;
 
         let shared_allowed = self.is_guild_shared(&input.source_guild_id).await?;
-        let scope = if !shared_allowed
-            || input.guild_local_only
-            || input.kind == MemoryKind::GuildLocal
-        {
-            MemoryScope::GuildLocal
-        } else {
-            MemoryScope::Shared
-        };
+        let scope =
+            if !shared_allowed || input.guild_local_only || input.kind == MemoryKind::GuildLocal {
+                MemoryScope::GuildLocal
+            } else {
+                MemoryScope::Shared
+            };
 
         let entry = MemoryEntryRecord {
             id: Uuid::new_v4().to_string(),
@@ -613,31 +611,35 @@ impl MemoryService {
 
     async fn extract_candidates(&self, input: &ExtractTurnInput) -> Vec<(MemoryKind, String)> {
         if let Some(router) = &self.router {
-            if let Ok(chain) = router.get_effective_chain(&core_types::BotId::new(&input.bot_id), ModelSlot::MemoryExtraction) {
-                if !chain.is_empty() {
-                    let req = LlmRequest {
-                        bot_id: core_types::BotId::new(&input.bot_id),
-                        guild_id: Some(core_types::GuildId::new(&input.source_guild_id)),
-                        slot: ModelSlot::MemoryExtraction,
-                        priority: RequestPriority::Background,
-                        messages: vec![
-                            ChatMessage {
-                                role: ChatRole::System,
-                                content: "Extract non-sensitive user facts/preferences as JSON array of {\"kind\":\"fact|preference|event|guild_local\",\"text\":\"...\"}. Never extract passwords, tokens, card numbers, or IDs. Return [] if none.".to_owned(),
-                            },
-                            ChatMessage {
-                                role: ChatRole::User,
-                                content: input.user_message.clone(),
-                            },
-                        ],
-                        max_tokens: 256,
-                        temperature: 0.0,
-                        estimated_prompt_tokens: 120,
-                    };
-                    if let Ok(resp) = router.route(&req).await {
-                        if let Some(parsed) = parse_llm_extraction(&resp.content) {
-                            return parsed;
-                        }
+            if router
+                .get_effective_chain(
+                    &core_types::BotId::new(&input.bot_id),
+                    ModelSlot::MemoryExtraction,
+                )
+                .is_ok_and(|c| !c.is_empty())
+            {
+                let req = LlmRequest {
+                    bot_id: core_types::BotId::new(&input.bot_id),
+                    guild_id: Some(core_types::GuildId::new(&input.source_guild_id)),
+                    slot: ModelSlot::MemoryExtraction,
+                    priority: RequestPriority::Background,
+                    messages: vec![
+                        ChatMessage {
+                            role: ChatRole::System,
+                            content: "Extract non-sensitive user facts/preferences as JSON array of {\"kind\":\"fact|preference|event|guild_local\",\"text\":\"...\"}. Never extract passwords, tokens, card numbers, or IDs. Return [] if none.".to_owned(),
+                        },
+                        ChatMessage {
+                            role: ChatRole::User,
+                            content: input.user_message.clone(),
+                        },
+                    ],
+                    max_tokens: 256,
+                    temperature: 0.0,
+                    estimated_prompt_tokens: 120,
+                };
+                if let Ok(resp) = router.route(&req).await {
+                    if let Some(parsed) = parse_llm_extraction(&resp.content) {
+                        return parsed;
                     }
                 }
             }
@@ -806,7 +808,13 @@ impl MemoryService {
     ) -> Result<usize, MemoryError> {
         let entries = self
             .storage
-            .list_memory_entries(Some(ReviewStatus::Approved.as_str()), None, None, None, 5_000)
+            .list_memory_entries(
+                Some(ReviewStatus::Approved.as_str()),
+                None,
+                None,
+                None,
+                5_000,
+            )
             .await?;
 
         type ProvenanceKey = (String, String, String, String);
@@ -820,12 +828,10 @@ impl MemoryService {
                 entry.source_user_id.clone(),
                 entry.normalized_text.clone(),
             );
-            if seen.contains_key(&key) {
-                if self.storage.delete_memory_entry(&entry.id).await? {
-                    removed += 1;
-                }
-            } else {
-                seen.insert(key, entry.id);
+            if let std::collections::btree_map::Entry::Vacant(e) = seen.entry(key) {
+                e.insert(entry.id);
+            } else if self.storage.delete_memory_entry(&entry.id).await? {
+                removed += 1;
             }
         }
 
@@ -1023,11 +1029,7 @@ impl MemoryService {
     }
 
     /// Deletes a user's profile card (`/profile delete`).
-    pub async fn delete_profile(
-        &self,
-        user_id: &str,
-        actor_id: &str,
-    ) -> Result<bool, MemoryError> {
+    pub async fn delete_profile(&self, user_id: &str, actor_id: &str) -> Result<bool, MemoryError> {
         let deleted = self.storage.delete_profile_card(user_id).await?;
         if deleted {
             self.logs
@@ -1110,10 +1112,7 @@ impl MemoryService {
 
     /// Creates a client-side encrypted backup in [`ArchiveStore`], processes pending
     /// `/forget-me` backup purges by rotating older snapshots, and records backup run metadata.
-    pub async fn create_backup(
-        &self,
-        actor_id: &str,
-    ) -> Result<BackupCreateOutcome, MemoryError> {
+    pub async fn create_backup(&self, actor_id: &str) -> Result<BackupCreateOutcome, MemoryError> {
         let now = now_unix();
         let pending_purges = self.storage.list_pending_backup_purges().await?;
         let purged_users: Vec<String> = pending_purges
@@ -1190,7 +1189,11 @@ impl MemoryService {
             if let Ok(existing_remotes) = self.archive_store.list_backups().await {
                 for remote in existing_remotes {
                     if remote.remote_id != meta.remote_id
-                        && self.archive_store.delete_backup(&remote.remote_id).await.is_ok()
+                        && self
+                            .archive_store
+                            .delete_backup(&remote.remote_id)
+                            .await
+                            .is_ok()
                     {
                         rotated_remote_ids.push(remote.remote_id);
                     }
@@ -1221,7 +1224,13 @@ impl MemoryService {
         })
         .to_string();
         self.logs
-            .append_audit(actor_id, "memory.backup.create", &meta.remote_id, &detail, &[])
+            .append_audit(
+                actor_id,
+                "memory.backup.create",
+                &meta.remote_id,
+                &detail,
+                &[],
+            )
             .await?;
 
         Ok(BackupCreateOutcome {

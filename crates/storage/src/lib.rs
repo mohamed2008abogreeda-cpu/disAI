@@ -575,7 +575,8 @@ pub trait StoragePort: Send + Sync {
 
     async fn enqueue_backup_purge(&self, item: &BackupPurgeQueueRecord)
         -> Result<(), StorageError>;
-    async fn list_pending_backup_purges(&self) -> Result<Vec<BackupPurgeQueueRecord>, StorageError>;
+    async fn list_pending_backup_purges(&self)
+        -> Result<Vec<BackupPurgeQueueRecord>, StorageError>;
     async fn mark_backup_purges_processed(
         &self,
         ids: &[String],

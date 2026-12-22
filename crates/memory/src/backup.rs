@@ -72,9 +72,10 @@ impl BackupCipher {
         let mut out = Vec::with_capacity(6 + blob.nonce.len() + blob.ciphertext.len());
         out.extend_from_slice(BACKUP_FORMAT_MAGIC);
         out.push(BACKUP_FORMAT_VERSION);
-        out.push(u8::try_from(blob.nonce.len()).map_err(|_| {
-            MemoryError::Backup("nonce length exceeds u8".to_owned())
-        })?);
+        out.push(
+            u8::try_from(blob.nonce.len())
+                .map_err(|_| MemoryError::Backup("nonce length exceeds u8".to_owned()))?,
+        );
         out.extend_from_slice(&blob.nonce);
         out.extend_from_slice(&blob.ciphertext);
         Ok(out)
@@ -256,7 +257,10 @@ pub struct GoogleDriveArchiveStore {
 
 impl GoogleDriveArchiveStore {
     /// Creates a Google Drive store targeting the official Drive v3 endpoints.
-    pub fn new(bearer_token: impl Into<String>, folder_id: Option<String>) -> Result<Self, MemoryError> {
+    pub fn new(
+        bearer_token: impl Into<String>,
+        folder_id: Option<String>,
+    ) -> Result<Self, MemoryError> {
         Self::with_endpoints(
             "https://www.googleapis.com/drive/v3",
             "https://www.googleapis.com/upload/drive/v3",

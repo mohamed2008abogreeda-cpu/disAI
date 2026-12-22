@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use crate::{
     scope_from_parts, scope_to_parts, AccountRecord, AuditEventRecord, AuditQuery,
-    BackupPurgeQueueRecord, BackupRunRecord, ConversationLogRecord, ErrorLogRecord,
-    EventLogRecord, GuildMemoryPolicyRecord, GuildRetentionRecord, InviteRecord, MemoryEntryRecord,
+    BackupPurgeQueueRecord, BackupRunRecord, ConversationLogRecord, ErrorLogRecord, EventLogRecord,
+    GuildMemoryPolicyRecord, GuildRetentionRecord, InviteRecord, MemoryEntryRecord,
     PasswordResetRecord, PermissionGrantRecord, ProfileCardRecord, SecretMetadata, SecretRecord,
     SessionRecord, SettingHistoryRecord, SettingValueRecord, StorageError, StoragePort,
     TombstoneRecord, UsageCounterRecord,
@@ -1635,7 +1635,9 @@ impl StoragePort for SqliteStorage {
         Ok(())
     }
 
-    async fn list_pending_backup_purges(&self) -> Result<Vec<BackupPurgeQueueRecord>, StorageError> {
+    async fn list_pending_backup_purges(
+        &self,
+    ) -> Result<Vec<BackupPurgeQueueRecord>, StorageError> {
         let rows = sqlx::query(
             "SELECT * FROM backup_purge_queue
              WHERE processed_at_unix IS NULL
@@ -1698,13 +1700,12 @@ impl StoragePort for SqliteStorage {
 
     async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError> {
         let clamped = if limit <= 0 { 50 } else { limit.min(200) };
-        let rows = sqlx::query(
-            "SELECT * FROM backup_run ORDER BY created_at_unix DESC, id DESC LIMIT ?1",
-        )
-        .bind(clamped)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(map_sqlx_err)?;
+        let rows =
+            sqlx::query("SELECT * FROM backup_run ORDER BY created_at_unix DESC, id DESC LIMIT ?1")
+                .bind(clamped)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(map_sqlx_err)?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(BackupRunRecord {

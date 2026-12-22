@@ -99,12 +99,16 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     )
     .await;
     let tok1 = login1["session_token"].as_str().unwrap();
-    let (_, enroll) = send_json(&app, Method::POST, "/api/v1/auth/totp/enroll", Some(tok1), None).await;
-    let code = totp::generate_code(enroll["secret_base32"].as_str().unwrap(), 1_700_000_000).unwrap();
-    // Use current timestamp for TOTP confirm.
+    let (_, enroll) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/totp/enroll",
+        Some(tok1),
+        None,
+    )
+    .await;
     let now = jiff::Timestamp::now().as_second() as u64;
     let live_code = totp::generate_code(enroll["secret_base32"].as_str().unwrap(), now).unwrap();
-    let _ = code;
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -164,7 +168,14 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     assert_eq!(extracted.len(), 1);
 
     // Reviewer without logs.conversations is blocked from review queue (I-10).
-    let (st, _) = send_json(&app, Method::GET, "/api/v1/memory/review", Some(rev_tok), None).await;
+    let (st, _) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/memory/review",
+        Some(rev_tok),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Grant logs.conversations -> reviewer can view & approve.
@@ -175,16 +186,18 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
         .unwrap()
         .unwrap()
         .id;
-    auth.grant_permission(
-        &owner_id,
-        &rev_acct_id,
-        "logs.conversations",
-        Scope::Global,
-    )
-    .await
-    .unwrap();
+    auth.grant_permission(&owner_id, &rev_acct_id, "logs.conversations", Scope::Global)
+        .await
+        .unwrap();
 
-    let (st, queue) = send_json(&app, Method::GET, "/api/v1/memory/review", Some(rev_tok), None).await;
+    let (st, queue) = send_json(
+        &app,
+        Method::GET,
+        "/api/v1/memory/review",
+        Some(rev_tok),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(queue.as_array().unwrap().len(), 1);
 
@@ -252,14 +265,26 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, backup_res) =
-        send_json(&app, Method::POST, "/api/v1/memory/backups/run", Some(tok1), None).await;
+    let (st, backup_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/memory/backups/run",
+        Some(tok1),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::CREATED);
     let remote_id = backup_res["run"]["remote_id"].as_str().unwrap().to_owned();
 
     // Reviewer lacks memory.archive.restore.
-    let (st, _) =
-        send_json(&app, Method::POST, "/api/v1/memory/backups/run", Some(rev_tok), None).await;
+    let (st, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/memory/backups/run",
+        Some(rev_tok),
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Isolation endpoint switches guild-1 to isolated mode and removes shared entries.

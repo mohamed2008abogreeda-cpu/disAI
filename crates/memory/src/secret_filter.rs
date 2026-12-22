@@ -57,7 +57,8 @@ fn contains_token_pattern(raw: &str, lower: &str) -> bool {
     ];
 
     for token in raw.split_whitespace() {
-        let trimmed = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.');
+        let trimmed = token
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.');
         let trimmed_lower = trimmed.to_ascii_lowercase();
         if PREFIXES
             .iter()
@@ -93,7 +94,12 @@ fn looks_like_discord_token(token: &str) -> bool {
         s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     };
-    p1.len() >= 20 && p2.len() >= 5 && p3.len() >= 20 && is_token_part(p1) && is_token_part(p2) && is_token_part(p3)
+    p1.len() >= 20
+        && p2.len() >= 5
+        && p3.len() >= 20
+        && is_token_part(p1)
+        && is_token_part(p2)
+        && is_token_part(p3)
 }
 
 fn contains_password_phrase(raw: &str, lower: &str) -> bool {
@@ -148,7 +154,7 @@ fn contains_password_phrase(raw: &str, lower: &str) -> bool {
 
 fn has_secret_assignment(after: &str) -> bool {
     let stripped = after
-        .trim_start_matches(|c: char| matches!(c, ':' | '=' | '-' | ' ' | '\t'))
+        .trim_start_matches([':', '=', '-', ' ', '\t'])
         .trim_start();
     let stripped = stripped
         .strip_prefix("is ")
@@ -208,7 +214,7 @@ fn passes_luhn(digits: &[u8]) -> bool {
         sum += val;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn contains_id_number(raw: &str, lower: &str) -> bool {
@@ -250,7 +256,10 @@ fn contains_id_number(raw: &str, lower: &str) -> bool {
         "الإقامة",
         "بطاقة شخصية",
     ];
-    if ID_KEYWORDS.iter().any(|k| lower.contains(k) || raw.contains(k)) {
+    if ID_KEYWORDS
+        .iter()
+        .any(|k| lower.contains(k) || raw.contains(k))
+    {
         // Any digit sequence >= 6 digits alongside an ID keyword.
         if raw
             .split(|c: char| !c.is_ascii_digit())

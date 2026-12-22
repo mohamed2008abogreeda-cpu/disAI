@@ -1,7 +1,10 @@
 //! Transport-agnostic contract types, traits, and gRPC/in-process adapters
 //! for the `memory` service (`fleet.memory.v1`).
 
-use crate::{health_from_proto, health_to_proto, non_empty, proto, HealthBackend, ServiceClient, ServiceError};
+use crate::{
+    health_from_proto, health_to_proto, non_empty, proto, HealthBackend, ServiceClient,
+    ServiceError,
+};
 use async_trait::async_trait;
 use core_types::ServiceHealth;
 use serde::{Deserialize, Serialize};

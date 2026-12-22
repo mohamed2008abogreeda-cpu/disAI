@@ -247,7 +247,10 @@ async fn provenance_prevents_merging_different_sources() {
         .await
         .unwrap();
 
-    let removed = svc.deduplicate_preserving_provenance("owner").await.unwrap();
+    let removed = svc
+        .deduplicate_preserving_provenance("owner")
+        .await
+        .unwrap();
     assert_eq!(removed, 1);
     let remaining_c = storage
         .list_memory_entries(None, None, None, Some("user-c"), 10)
@@ -305,7 +308,11 @@ async fn guild_isolation_purges_or_localizes_shared_memory_and_blocks_cross_read
         .unwrap();
     assert!(!res.shared_memory_enabled);
     assert_eq!(res.affected_entries, 1);
-    assert!(storage.get_memory_entry(&from_a.id).await.unwrap().is_none());
+    assert!(storage
+        .get_memory_entry(&from_a.id)
+        .await
+        .unwrap()
+        .is_none());
 
     // guild-a neither reads shared memories from guild-b nor writes to shared memory.
     let recall_a = svc
@@ -355,11 +362,7 @@ async fn guild_isolation_purges_or_localizes_shared_memory_and_blocks_cross_read
         .await
         .unwrap();
     assert_eq!(res_b.affected_entries, 1);
-    let moved_b = storage
-        .get_memory_entry(&from_b.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let moved_b = storage.get_memory_entry(&from_b.id).await.unwrap().unwrap();
     assert_eq!(moved_b.scope, MemoryScope::GuildLocal.as_str());
 
     let recall_b_after = svc

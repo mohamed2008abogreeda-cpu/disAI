@@ -776,7 +776,7 @@ impl TurnEngine {
             let providers: Vec<String> = self
                 .router
                 .list_providers()
-                .map(|list| list.into_iter().map(|p| p.provider_id).collect())
+                .map(|list| list.into_iter().map(|p| p.id).collect())
                 .unwrap_or_default();
             let notice = memory
                 .privacy_disclosure(msg.guild_id.as_str(), &providers)
@@ -849,7 +849,9 @@ impl TurnEngine {
                     "address_as" => card.address_as = Some(value.to_owned()),
                     "dialect" => card.dialect = Some(value.to_owned()),
                     "timezone" => card.timezone = Some(value.to_owned()),
-                    "avatar" | "avatar_description" => card.avatar_description = Some(value.to_owned()),
+                    "avatar" | "avatar_description" => {
+                        card.avatar_description = Some(value.to_owned())
+                    }
                     "relationship" | "relationship_notes" => {
                         card.relationship_notes = Some(value.to_owned())
                     }
@@ -883,7 +885,8 @@ impl TurnEngine {
                 }
             }
             return Ok(Some(
-                "أوامر `/profile`: `view` | `edit <field> <value>` | `export` | `delete`".to_owned(),
+                "أوامر `/profile`: `view` | `edit <field> <value>` | `export` | `delete`"
+                    .to_owned(),
             ));
         }
 

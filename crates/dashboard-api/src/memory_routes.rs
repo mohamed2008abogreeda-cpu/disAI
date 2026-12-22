@@ -19,7 +19,9 @@ use serde_json::json;
 impl From<MemoryError> for ApiError {
     fn from(err: MemoryError) -> Self {
         match err {
-            MemoryError::NotFound(_) => Self::new(StatusCode::NOT_FOUND, "not_found", err.to_string()),
+            MemoryError::NotFound(_) => {
+                Self::new(StatusCode::NOT_FOUND, "not_found", err.to_string())
+            }
             MemoryError::InvalidArgument(_) | MemoryError::ProvenanceMismatch(_) => {
                 Self::new(StatusCode::BAD_REQUEST, "invalid_argument", err.to_string())
             }
@@ -32,9 +34,11 @@ impl From<MemoryError> for ApiError {
             MemoryError::Storage(_)
             | MemoryError::Logs(_)
             | MemoryError::Settings(_)
-            | MemoryError::LockPoisoned => {
-                Self::new(StatusCode::INTERNAL_SERVER_ERROR, "memory_error", err.to_string())
-            }
+            | MemoryError::LockPoisoned => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "memory_error",
+                err.to_string(),
+            ),
         }
     }
 }
@@ -140,7 +144,8 @@ async fn approve_review_handler(
         .get_memory_entry(&id)
         .await?
         .ok_or_else(|| MemoryError::NotFound(format!("memory '{id}'")))?;
-    require_review_and_conversations(&state, &ctx, &Scope::Server(existing.source_guild_id)).await?;
+    require_review_and_conversations(&state, &ctx, &Scope::Server(existing.source_guild_id))
+        .await?;
     let updated = state
         .memory
         .review_memory(&id, true, &ctx.account.id)
@@ -159,7 +164,8 @@ async fn reject_review_handler(
         .get_memory_entry(&id)
         .await?
         .ok_or_else(|| MemoryError::NotFound(format!("memory '{id}'")))?;
-    require_review_and_conversations(&state, &ctx, &Scope::Server(existing.source_guild_id)).await?;
+    require_review_and_conversations(&state, &ctx, &Scope::Server(existing.source_guild_id))
+        .await?;
     let updated = state
         .memory
         .review_memory(&id, false, &ctx.account.id)
