@@ -1,6 +1,6 @@
 use orchestrator::social::{
     run_dice, run_roleplay_action, BotToBotConfig, BotToBotDecision, BotToBotGuard,
-    GreetingConfig, ProactiveDmController, RoastController, SocialUsageStats,
+    BotToBotRequest, GreetingConfig, ProactiveDmController, RoastController, SocialUsageStats,
 };
 
 #[test]
@@ -12,58 +12,70 @@ fn bot_to_bot_chain_cap_cooldown_human_reset_stop_and_daily_budget() {
     });
     let names = vec!["سالم".to_owned(), "salem".to_owned()];
 
+    let req = |bot_id: &'static str, content: &'static str, is_direct_reply: bool, now_unix: u64| {
+        BotToBotRequest {
+            guild_id: "g1",
+            channel_id: "c1",
+            bot_id,
+            content,
+            bot_names: &names,
+            is_direct_reply,
+            now_unix,
+        }
+    };
+
     // Irrelevant message makes zero calls.
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "الطقس جميل", &names, false, 100),
+        guard.check_and_reserve(req("bot-a", "الطقس جميل", false, 100)),
         BotToBotDecision::SkipIrrelevant
     );
 
     // Turn 1 allowed.
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "يا سالم إيه رأيك؟", &names, false, 100),
+        guard.check_and_reserve(req("bot-a", "يا سالم إيه رأيك؟", false, 100)),
         BotToBotDecision::Allow { chain_turn: 1 }
     );
 
     // Same bot within cooldown (8s) is blocked.
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "سالم؟", &names, false, 104),
+        guard.check_and_reserve(req("bot-a", "سالم؟", false, 104)),
         BotToBotDecision::CooldownActive { remaining_secs: 4 }
     );
 
     // Another bot replies -> turn 2 allowed (reaches chain cap = 2).
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-b", "رد مباشر", &names, true, 105),
+        guard.check_and_reserve(req("bot-b", "رد مباشر", true, 105)),
         BotToBotDecision::Allow { chain_turn: 2 }
     );
 
     // Third consecutive bot turn stops at chain cap.
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "سالم", &names, false, 120),
+        guard.check_and_reserve(req("bot-a", "سالم", false, 120)),
         BotToBotDecision::ChainCapReached(2)
     );
 
     // Human message resets chain -> turn 1 allowed again (uses 3rd and last daily call).
     guard.on_human_message("c1");
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "سالم", &names, false, 125),
+        guard.check_and_reserve(req("bot-a", "سالم", false, 125)),
         BotToBotDecision::Allow { chain_turn: 1 }
     );
 
     // Next call hits daily budget (3).
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-b", "سالم", &names, false, 140),
+        guard.check_and_reserve(req("bot-b", "سالم", false, 140)),
         BotToBotDecision::DailyBudgetExhausted(3)
     );
 
     // /stop halts channel immediately.
     guard.stop_channel("c1");
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "سالم", &names, false, 999),
+        guard.check_and_reserve(req("bot-a", "سالم", false, 999)),
         BotToBotDecision::HaltedByStopCommand
     );
     guard.resume_channel("c1");
     assert_eq!(
-        guard.check_and_reserve("g1", "c1", "bot-a", "سالم", &names, false, 90_000),
+        guard.check_and_reserve(req("bot-a", "سالم", false, 90_000)),
         BotToBotDecision::Allow { chain_turn: 1 }
     );
 }

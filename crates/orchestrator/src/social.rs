@@ -36,6 +36,18 @@ pub enum BotToBotDecision {
     DailyBudgetExhausted(u32),
 }
 
+/// Request context evaluated by [`BotToBotGuard::check_and_reserve`].
+#[derive(Debug, Clone, Copy)]
+pub struct BotToBotRequest<'a> {
+    pub guild_id: &'a str,
+    pub channel_id: &'a str,
+    pub bot_id: &'a str,
+    pub content: &'a str,
+    pub bot_names: &'a [String],
+    pub is_direct_reply: bool,
+    pub now_unix: u64,
+}
+
 /// Tracks per-channel bot-to-bot chains, cooldowns, `/stop` halts, and daily guild budgets.
 pub struct BotToBotGuard {
     config: BotToBotConfig,
@@ -71,16 +83,16 @@ impl BotToBotGuard {
     }
 
     /// Checks all guard rails and reserves a bot-to-bot turn when allowed.
-    pub fn check_and_reserve(
-        &self,
-        guild_id: &str,
-        channel_id: &str,
-        bot_id: &str,
-        content: &str,
-        bot_names: &[String],
-        is_direct_reply: bool,
-        now_unix: u64,
-    ) -> BotToBotDecision {
+    pub fn check_and_reserve(&self, req: BotToBotRequest<'_>) -> BotToBotDecision {
+        let BotToBotRequest {
+            guild_id,
+            channel_id,
+            bot_id,
+            content,
+            bot_names,
+            is_direct_reply,
+            now_unix,
+        } = req;
         if self
             .halted_channels
             .lock()
@@ -122,9 +134,7 @@ impl BotToBotGuard {
 
         let day_bucket = now_unix / 86_400;
         if let Ok(mut budget) = self.guild_daily_calls.lock() {
-            let used = budget
-                .entry((guild_id.to_owned(), day_bucket))
-                .or_insert(0);
+            let used = budget.entry((guild_id.to_owned(), day_bucket)).or_insert(0);
             if *used >= self.config.daily_budget_per_guild {
                 return BotToBotDecision::DailyBudgetExhausted(self.config.daily_budget_per_guild);
             }
@@ -207,9 +217,7 @@ impl ProactiveDmController {
 
     #[must_use]
     pub fn is_opted_in(&self, user_id: &str) -> bool {
-        self.opted_in
-            .lock()
-            .is_ok_and(|g| g.contains(user_id))
+        self.opted_in.lock().is_ok_and(|g| g.contains(user_id))
     }
 
     /// Prepares a proactive DM only if the user opted in and is under their daily cap.
@@ -323,7 +331,9 @@ pub fn run_dice(enabled: bool, count: u8, sides: u8, seed: u64) -> Option<Utilit
     let mut rolls = Vec::with_capacity(usize::from(c));
     let mut sum = 0u64;
     for _ in 0..c {
-        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
         let roll = (state >> 33) % s + 1;
         rolls.push(roll.to_string());
         sum += roll;
