@@ -13,10 +13,17 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
-use core_types::{ProfileMode, Scope, ServiceHealth, ServiceState};
+use core_types::{BotId, ProfileMode, RedactedString, Scope, ServiceHealth, ServiceState};
 use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController};
-use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
-use llm_router::LlmRouter;
+use discord_adapter::{
+    handle_message_deleted, run_gateway_loop, BotSupervisor, DiscordPort, DiscordRestClient,
+    InboundEvent, InMemoryDiscordFake, LiveDiscordConfig, LiveInboundEnvelope,
+    DEFAULT_API_BASE_URL,
+};
+use llm_router::{
+    ChainTarget, ChatMessage, ChatRole, LlmRequest, LlmRouter, ModelSlot, OpenAiCompatProvider,
+    ProviderQuota, RequestPriority,
+};
 use logs_audit::LogsAuditService;
 use memory::{
     ArchiveStore, BackupCipher, GoogleDriveArchiveStore, InMemoryDriveFake, MemoryService,
@@ -28,13 +35,14 @@ use service_api::{
     HealthBackend, InProcessServiceClient, InProcessSettingsClient, ServiceClient, SettingsClient,
 };
 use settings::{SettingValue, SettingsRegistry, SettingsService};
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use storage::{SecretCipher, SqliteStorage, StoragePort, MASTER_KEY_ENV};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
-use tracing::{info, warn};
+use tokio::sync::{mpsc, watch};
+use tracing::{error, info, warn};
 
 /// CLI and environment configuration for the `fleet` all-in-one binary.
 #[derive(Debug, Parser)]
@@ -77,6 +85,273 @@ struct AppState {
     services: Vec<Arc<dyn ServiceClient>>,
     api: ApiState,
     logs: Arc<LogsAuditService>,
+    llm_router: LlmRouter,
+}
+
+#[derive(Clone)]
+struct LiveBotSpec {
+    config: LiveDiscordConfig,
+    system_prompt: String,
+    rest: DiscordRestClient,
+}
+
+fn configure_live_llm_router() -> anyhow::Result<LlmRouter> {
+    let router = LlmRouter::with_system_clock();
+    let mut chain = Vec::new();
+
+    if let Ok(key) = std::env::var("GROQ_API_KEY") {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            let base = std::env::var("GROQ_BASE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "https://api.groq.com/openai/v1".to_owned());
+            let model = std::env::var("GROQ_MODEL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "llama-3.3-70b-versatile".to_owned());
+            let provider = Arc::new(
+                OpenAiCompatProvider::new("groq", base, trimmed)
+                    .context("failed to initialize Groq provider")?,
+            );
+            let quota = ProviderQuota {
+                rpm_limit: std::env::var("GROQ_RPM_LIMIT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(30),
+                rpd_limit: std::env::var("GROQ_RPD_LIMIT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(1_000),
+                tpm_limit: std::env::var("GROQ_TPM_LIMIT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(12_000),
+            };
+            router
+                .register_provider(provider, quota)
+                .context("failed to register Groq provider")?;
+            chain.push(ChainTarget {
+                provider_id: "groq".to_owned(),
+                model: model.clone(),
+            });
+            info!(provider = "groq", model = %model, "registered live Groq LLM provider");
+        }
+    }
+
+    if let (Ok(key), Ok(base), Ok(model)) = (
+        std::env::var("FALLBACK_LLM_API_KEY"),
+        std::env::var("FALLBACK_LLM_BASE_URL"),
+        std::env::var("FALLBACK_LLM_MODEL"),
+    ) {
+        if !key.trim().is_empty() && !base.trim().is_empty() && !model.trim().is_empty() {
+            let provider = Arc::new(
+                OpenAiCompatProvider::new("fallback", base.trim(), key.trim())
+                    .context("failed to initialize fallback LLM provider")?,
+            );
+            router
+                .register_provider(provider, ProviderQuota::default())
+                .context("failed to register fallback LLM provider")?;
+            chain.push(ChainTarget {
+                provider_id: "fallback".to_owned(),
+                model: model.trim().to_owned(),
+            });
+            info!(provider = "fallback", model = %model.trim(), "registered fallback LLM provider");
+        }
+    }
+
+    if !chain.is_empty() {
+        router
+            .set_default_chain(ModelSlot::Chat, chain)
+            .context("failed to set default chat fallback chain")?;
+    }
+
+    Ok(router)
+}
+
+fn load_live_bots_from_env() -> anyhow::Result<Vec<LiveBotSpec>> {
+    let mut specs = Vec::new();
+    for idx in 1..=10 {
+        let token_var = format!("DISCORD_BOT_{idx}_TOKEN");
+        let Ok(token) = std::env::var(&token_var) else {
+            continue;
+        };
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let name = std::env::var(format!("DISCORD_BOT_{idx}_NAME"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| format!("bot-{idx}"));
+        let prompt = std::env::var(format!("DISCORD_BOT_{idx}_PROMPT"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| {
+                format!(
+                    "أنت {name}، مساعد ذكي وودود في ديسكورد. أجب بنفس لغة المستخدم وبأسلوب طبيعي ومختصر."
+                )
+            });
+        let bot_id = BotId::new(format!("bot-{idx}"));
+        let redacted = RedactedString::new(token.to_owned());
+        let rest = DiscordRestClient::new(DEFAULT_API_BASE_URL, redacted.clone())
+            .with_context(|| format!("failed to build REST client for {name}"))?;
+        let config = LiveDiscordConfig::new(bot_id, name, token.to_owned());
+        specs.push(LiveBotSpec {
+            config,
+            system_prompt: prompt,
+            rest,
+        });
+    }
+    Ok(specs)
+}
+
+fn spawn_live_discord_runtime(
+    specs: Vec<LiveBotSpec>,
+    llm_router: LlmRouter,
+    logs: Arc<LogsAuditService>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
+
+    let (events_tx, mut events_rx) = mpsc::channel::<LiveInboundEnvelope>(256);
+    let mut rest_map: HashMap<BotId, LiveBotSpec> = HashMap::new();
+    let mut handles = Vec::new();
+
+    for spec in specs {
+        let bot_id = spec.config.bot_id.clone();
+        let name = spec.config.display_name.clone();
+        let cfg = spec.config.clone();
+        let tx = events_tx.clone();
+        let stop = shutdown_rx.clone();
+        rest_map.insert(bot_id.clone(), spec);
+        info!(bot = %bot_id, name = %name, "spawning live Discord gateway worker");
+        handles.push(tokio::spawn(async move {
+            run_gateway_loop(cfg, tx, stop).await;
+        }));
+    }
+    drop(events_tx);
+
+    let mut stop_dispatch = shutdown_rx;
+    let dispatch_handle = tokio::spawn(async move {
+        let mut histories: HashMap<(BotId, String), VecDeque<ChatMessage>> = HashMap::new();
+        loop {
+            tokio::select! {
+                _ = stop_dispatch.changed() => {
+                    if *stop_dispatch.borrow() {
+                        break;
+                    }
+                }
+                maybe_env = events_rx.recv() => {
+                    let Some(env) = maybe_env else {
+                        break;
+                    };
+                    match env.event {
+                        InboundEvent::MessageDeleted(del) => {
+                            if let Err(err) = handle_message_deleted(&logs, &del).await {
+                                warn!(error = %err, "failed to record message-delete tombstone");
+                            }
+                        }
+                        InboundEvent::Message(msg) => {
+                            if msg.author_is_bot {
+                                continue;
+                            }
+                            if !msg.is_dm && !msg.mentions_bot && !msg.is_reply_to_bot {
+                                continue;
+                            }
+                            let Some(spec) = rest_map.get(&env.bot_id) else {
+                                continue;
+                            };
+                            let cleaned = if env.bot_user_id.is_empty() {
+                                msg.content.trim().to_owned()
+                            } else {
+                                msg.content
+                                    .replace(&format!("<@{}>", env.bot_user_id), "")
+                                    .replace(&format!("<@!{}>", env.bot_user_id), "")
+                                    .trim()
+                                    .to_owned()
+                            };
+                            if cleaned.is_empty() {
+                                continue;
+                            }
+
+                            spec.rest.send_typing(&msg.channel_id).await;
+                            let hist_key = (env.bot_id.clone(), msg.channel_id.clone());
+                            let history = histories.entry(hist_key).or_default();
+                            let mut messages = Vec::with_capacity(history.len() + 2);
+                            messages.push(ChatMessage {
+                                role: ChatRole::System,
+                                content: spec.system_prompt.clone(),
+                            });
+                            messages.extend(history.iter().cloned());
+                            messages.push(ChatMessage {
+                                role: ChatRole::User,
+                                content: cleaned.clone(),
+                            });
+
+                            let req = LlmRequest {
+                                bot_id: env.bot_id.clone(),
+                                guild_id: (!msg.is_dm).then_some(msg.guild_id.clone()),
+                                slot: ModelSlot::Chat,
+                                priority: RequestPriority::Interactive,
+                                messages,
+                                max_tokens: 700,
+                                temperature: 0.7,
+                                estimated_prompt_tokens: (cleaned.len() / 3).max(64) as u64,
+                            };
+
+                            match llm_router.route(&req).await {
+                                Ok(resp) => {
+                                    let reply = resp.content.trim().to_owned();
+                                    if !reply.is_empty() {
+                                        if let Err(err) = spec
+                                            .rest
+                                            .send_message(
+                                                &msg.channel_id,
+                                                &reply,
+                                                Some(&msg.message_id),
+                                            )
+                                            .await
+                                        {
+                                            error!(
+                                                bot = %env.bot_id,
+                                                channel = %msg.channel_id,
+                                                error = %err,
+                                                "failed to send Discord reply"
+                                            );
+                                        } else {
+                                            history.push_back(ChatMessage {
+                                                role: ChatRole::User,
+                                                content: cleaned,
+                                            });
+                                            history.push_back(ChatMessage {
+                                                role: ChatRole::Assistant,
+                                                content: reply,
+                                            });
+                                            while history.len() > 16 {
+                                                history.pop_front();
+                                            }
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        bot = %env.bot_id,
+                                        error = %err,
+                                        "LLM routing failed for Discord message"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    handles.push(dispatch_handle);
+    handles
 }
 
 #[derive(Debug, Serialize)]
@@ -206,10 +481,11 @@ async fn init_state(
         backup_cipher,
     ));
     let discord_port: Arc<dyn DiscordPort> = Arc::new(InMemoryDiscordFake::new());
+    let llm_router = configure_live_llm_router()?;
     let bots_ctrl = Arc::new(BotFleetController::new(
         BotSupervisor::new(),
         PersonaRegistry::new(),
-        LlmRouter::with_system_clock(),
+        llm_router.clone(),
         discord_port,
         Arc::clone(&logs_backend),
     ));
@@ -268,6 +544,7 @@ async fn init_state(
         services,
         api,
         logs: logs_backend,
+        llm_router,
     })
 }
 
@@ -414,7 +691,14 @@ async fn main() -> anyhow::Result<()> {
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let retention_task =
-        Arc::clone(&state.logs).spawn_retention_job(Duration::from_secs(3600), shutdown_rx);
+        Arc::clone(&state.logs).spawn_retention_job(Duration::from_secs(3600), shutdown_rx.clone());
+    let live_bots = load_live_bots_from_env()?;
+    let live_handles = spawn_live_discord_runtime(
+        live_bots,
+        state.llm_router.clone(),
+        Arc::clone(&state.logs),
+        shutdown_rx,
+    );
 
     let app = build_router(state);
     let listener = TcpListener::bind(cli.listen)
@@ -425,6 +709,7 @@ async fn main() -> anyhow::Result<()> {
         profile = %cli.profile,
         listen = %cli.listen,
         services = service_count,
+        live_discord_tasks = live_handles.len(),
         dev_mode = cli.dev,
         "fleet all-in-one host started"
     );
@@ -437,6 +722,9 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("HTTP server exited with error")?;
 
+    for handle in live_handles {
+        let _ = handle.await;
+    }
     let _ = retention_task.await;
     info!("fleet host shut down cleanly");
     Ok(())

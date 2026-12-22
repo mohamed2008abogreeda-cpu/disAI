@@ -6,6 +6,13 @@
 //! Discord gateway port, normalized events, in-memory fake, and isolated
 //! per-bot task supervision (PRD section 7.1, invariants I-2 & I-12).
 
+pub mod gateway;
+pub use gateway::{
+    parse_message_create, parse_message_delete, run_gateway_loop, split_discord_message,
+    DiscordRestClient, LiveDiscordConfig, LiveDiscordError, LiveInboundEnvelope,
+    DEFAULT_API_BASE_URL, DEFAULT_GATEWAY_URL, DEFAULT_INTENTS, MAX_DISCORD_MESSAGE_LEN,
+};
+
 use async_trait::async_trait;
 use core_types::{BotId, GuildId, ServiceDescriptor, UserId};
 use logs_audit::LogsAuditService;
