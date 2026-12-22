@@ -12,7 +12,6 @@ pub mod ssrf;
 pub mod youtube;
 
 pub use alerts::{AlertDeliveryPort, AlertDispatcher, AlertEvent, DeliveredAlert};
-pub use youtube::{analyze_youtube, validate_youtube_url, YouTubeError, YouTubeToolConfig};
 pub use mcp::{McpServerConfig, McpToolSpec};
 pub use policy::{
     evaluate_policy, CausedBy, DiscordPermission, Initiative, PendingConfirmation, PolicyDecision,
@@ -26,6 +25,7 @@ pub use ssrf::{
     is_blocked_ip, parse_http_url, validate_host_literal, DnsResolver, HttpHopResponse,
     RawHttpFetcher, SsrfError, SsrfGuard,
 };
+pub use youtube::{analyze_youtube, validate_youtube_url, YouTubeError, YouTubeToolConfig};
 
 use arabic_text::normalize_for_matching;
 use async_trait::async_trait;
