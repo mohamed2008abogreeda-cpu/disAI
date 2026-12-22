@@ -104,10 +104,8 @@ pub trait VoiceBackend: HealthBackend {
     ) -> Result<AudioSegmentRes, ServiceError>;
     async fn speak_text(&self, req: SpeakTextReq) -> Result<SpeakTextRes, ServiceError>;
     async fn get_studio_config(&self, persona_id: &str) -> Result<VoiceStudioDto, ServiceError>;
-    async fn save_studio_config(
-        &self,
-        cfg: VoiceStudioDto,
-    ) -> Result<VoiceStudioDto, ServiceError>;
+    async fn save_studio_config(&self, cfg: VoiceStudioDto)
+        -> Result<VoiceStudioDto, ServiceError>;
 }
 
 /// Transport-agnostic client contract for the `voice` service.
@@ -132,10 +130,8 @@ pub trait VoiceClient: ServiceClient {
     ) -> Result<AudioSegmentRes, ServiceError>;
     async fn speak_text(&self, req: SpeakTextReq) -> Result<SpeakTextRes, ServiceError>;
     async fn get_studio_config(&self, persona_id: &str) -> Result<VoiceStudioDto, ServiceError>;
-    async fn save_studio_config(
-        &self,
-        cfg: VoiceStudioDto,
-    ) -> Result<VoiceStudioDto, ServiceError>;
+    async fn save_studio_config(&self, cfg: VoiceStudioDto)
+        -> Result<VoiceStudioDto, ServiceError>;
 }
 
 /// In-process [`VoiceClient`] implementation.
