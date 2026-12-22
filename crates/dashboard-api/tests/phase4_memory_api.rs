@@ -119,6 +119,21 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
+    let (st, login2) = send_json(
+        &app,
+        Method::POST,
+        "/api/v1/auth/login",
+        None,
+        Some(json!({
+            "username": "owner",
+            "password": "owner-pass-value-1",
+            "totp_code": live_code,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let tok1 = login2["session_token"].as_str().unwrap();
+
     // Create reviewer user with memory.review ONLY (missing logs.conversations -> denied by I-10).
     let (st, inv) = send_json(
         &app,
