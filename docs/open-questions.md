@@ -14,7 +14,7 @@ Items marked **[VERIFY]** or left open in `docs/PRD.md` are tracked here so they
 5. **Discord E2EE voice (DAVE):** Verify `songbird` support before starting Phase 7.
 6. **Free LLM quotas & Arabic dialect quality:** Measure live Groq / provider headers and Arabic dialect quality in Phase 2 / Phase 8 playground.
 7. **Lite profile RSS target:** Initial CI target is `< 150 MB` idle RSS; tune after the first CI measurement on `fleet` in `lite` profile.
-8. **Google Drive backup credentials:** Document OAuth / service-account setup steps before Phase 4.
+8. **Google Drive backup credentials:** `GoogleDriveArchiveStore` expects `FLEET_BACKUP_KEY` (32-byte base64 key stored outside Drive, e.g. generated with `openssl rand -base64 32` or `fleet init`) plus `FLEET_GDRIVE_ACCESS_TOKEN` and optional `FLEET_GDRIVE_FOLDER_ID`. If `FLEET_GDRIVE_ACCESS_TOKEN` is unset, `fleet` falls back to `InMemoryDriveFake` until Drive credentials are configured; a full OAuth refresh-token exchange UI can be added when configuring production backups.
 9. **Search providers:** Select and verify at least two free search sources before Phase 5 (PRD v0.2 item 11).
 
 ## From Phase 1

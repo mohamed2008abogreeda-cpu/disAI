@@ -188,3 +188,70 @@ export interface SettingHistoryRecord {
   updated_by: string;
   updated_at_unix: number;
 }
+
+export interface MemoryEntryRecord {
+  id: string;
+  scope: "shared" | "guild_local" | string;
+  bot_id: string;
+  kind: string;
+  text: string;
+  normalized_text: string;
+  search_tokens: string;
+  pinned: boolean;
+  source_guild_id: string;
+  source_user_id: string;
+  review_status: "pending" | "approved" | "rejected" | string;
+  last_recalled_at_unix: number | null;
+  created_at_unix: number;
+}
+
+export interface ProfileCard {
+  user_id: string;
+  names: string[];
+  nicknames: string[];
+  address_as: string | null;
+  dialect: string | null;
+  style_notes: string[];
+  interests: string[];
+  relationship_notes: string | null;
+  avatar_description: string | null;
+  timezone: string | null;
+  updated_at_unix: number;
+}
+
+export interface GuildMemoryPolicyRecord {
+  guild_id: string;
+  shared_memory_enabled: boolean;
+  updated_by: string;
+  updated_at_unix: number;
+}
+
+export interface BackupRunRecord {
+  id: string;
+  remote_id: string | null;
+  status: string;
+  item_count: number;
+  purged_users_json: string;
+  error_message: string | null;
+  created_at_unix: number;
+}
+
+export interface BackupRemoteMeta {
+  remote_id: string;
+  filename: string;
+  size_bytes: number;
+  created_at_unix: number;
+}
+
+export interface BackupPurgeQueueRecord {
+  id: string;
+  user_id: string;
+  requested_at_unix: number;
+  processed_at_unix: number | null;
+}
+
+export interface BackupsOverview {
+  runs: BackupRunRecord[];
+  remotes: BackupRemoteMeta[];
+  pending_purges: BackupPurgeQueueRecord[];
+}

@@ -11,8 +11,10 @@ core-types = { workspace = true }
 discord-adapter = { workspace = true }
 llm-router = { workspace = true }
 logs-audit = { workspace = true }
+memory = { workspace = true }
 persona = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 service-api = { workspace = true }
 settings = { workspace = true }
 thiserror = { workspace = true }

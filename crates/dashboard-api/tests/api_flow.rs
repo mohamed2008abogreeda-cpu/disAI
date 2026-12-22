@@ -5,6 +5,7 @@ use dashboard_api::{build_api_router, ApiState, BotFleetController};
 use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
 use llm_router::LlmRouter;
 use logs_audit::LogsAuditService;
+use memory::{ArchiveStore, BackupCipher, InMemoryDriveFake, MemoryService};
 use persona::PersonaRegistry;
 use serde_json::{json, Value};
 use settings::SettingsRegistry;
@@ -33,6 +34,14 @@ async fn setup_app() -> axum::Router {
         discord,
         logs.clone(),
     ));
+    let archive: Arc<dyn ArchiveStore> = Arc::new(InMemoryDriveFake::new());
+    let memory = Arc::new(MemoryService::new(
+        storage.clone(),
+        logs.clone(),
+        settings.clone(),
+        archive,
+        BackupCipher::generate_ephemeral(),
+    ));
     build_api_router(ApiState {
         storage,
         cipher,
@@ -40,6 +49,7 @@ async fn setup_app() -> axum::Router {
         logs,
         settings,
         bots,
+        memory,
         secure_cookies: false,
     })
 }

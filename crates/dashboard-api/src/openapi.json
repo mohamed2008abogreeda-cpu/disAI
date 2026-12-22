@@ -183,6 +183,54 @@
     },
     "/api/v1/logs/retention/run": {
       "post": { "summary": "Run retention purge job immediately", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/memory/review": {
+      "get": { "summary": "List pending auto-extracted memories (requires memory.review + logs.conversations)", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/memory/review/{id}/approve": {
+      "post": { "summary": "Approve a pending memory into active archive", "responses": { "200": { "description": "Approved" } } }
+    },
+    "/api/v1/memory/review/{id}/reject": {
+      "post": { "summary": "Reject a pending memory", "responses": { "200": { "description": "Rejected" } } }
+    },
+    "/api/v1/memory/search": {
+      "get": { "summary": "Search approved memories with Arabic normalization and server isolation", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/memory/remember": {
+      "post": { "summary": "Manually store a memory (rejects secrets/cards/IDs)", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/memory/{id}": {
+      "delete": { "summary": "Delete a memory entry", "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/profiles": {
+      "get": { "summary": "List stored user profile cards", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/profiles/{user_id}": {
+      "get": { "summary": "Get a user profile card", "responses": { "200": { "description": "OK" } } },
+      "put": { "summary": "Create or update a user profile card", "responses": { "200": { "description": "Updated" } } },
+      "delete": { "summary": "Delete a user profile card", "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/profiles/{user_id}/export": {
+      "get": { "summary": "Export user profile, memories, and bot-directed logs", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/profiles/{user_id}/forget-me": {
+      "post": { "summary": "Purge user memories, profile, logs, and queue backup purge (I-2)", "responses": { "200": { "description": "Purged" } } }
+    },
+    "/api/v1/servers/memory-policies": {
+      "get": { "summary": "List per-server shared/isolated memory policies", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/servers/{guild_id}/memory-mode": {
+      "get": { "summary": "Get per-server memory mode (shared vs isolated)", "responses": { "200": { "description": "OK" } } },
+      "put": { "summary": "Switch server between shared and isolated memory", "responses": { "200": { "description": "Updated" } } }
+    },
+    "/api/v1/memory/backups": {
+      "get": { "summary": "List encrypted backup runs, remote files, and pending purges", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/memory/backups/run": {
+      "post": { "summary": "Create an encrypted offsite backup and rotate purged snapshots", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/memory/backups/{remote_id}/restore": {
+      "post": { "summary": "Restore memories, profiles, and policies from an encrypted backup", "responses": { "200": { "description": "Restored" } } }
     }
   }
 }

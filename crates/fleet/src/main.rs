@@ -18,6 +18,10 @@ use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController};
 use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
 use llm_router::LlmRouter;
 use logs_audit::LogsAuditService;
+use memory::{
+    ArchiveStore, BackupCipher, GoogleDriveArchiveStore, InMemoryDriveFake, MemoryService,
+    BACKUP_KEY_ENV,
+};
 use persona::PersonaRegistry;
 use serde::Serialize;
 use service_api::{
@@ -80,6 +84,34 @@ struct HealthzPayload {
     status: &'static str,
     profile: ProfileMode,
     services: Vec<ServiceHealth>,
+}
+
+fn load_backup_cipher() -> anyhow::Result<BackupCipher> {
+    match std::env::var(BACKUP_KEY_ENV) {
+        Ok(val) if !val.trim().is_empty() => {
+            BackupCipher::from_base64(&val).context("invalid FLEET_BACKUP_KEY")
+        }
+        _ => {
+            warn!(
+                "{BACKUP_KEY_ENV} not set; using ephemeral backup encryption key until configured"
+            );
+            Ok(BackupCipher::generate_ephemeral())
+        }
+    }
+}
+
+fn load_archive_store() -> anyhow::Result<Arc<dyn ArchiveStore>> {
+    if let Ok(token) = std::env::var("FLEET_GDRIVE_ACCESS_TOKEN") {
+        if !token.trim().is_empty() {
+            let folder = std::env::var("FLEET_GDRIVE_FOLDER_ID")
+                .ok()
+                .filter(|v| !v.trim().is_empty());
+            let drive = GoogleDriveArchiveStore::new(token, folder)
+                .context("failed to initialize Google Drive archive store")?;
+            return Ok(Arc::new(drive));
+        }
+    }
+    Ok(Arc::new(InMemoryDriveFake::new()))
 }
 
 fn load_master_cipher(dev_mode: bool) -> anyhow::Result<SecretCipher> {
@@ -164,6 +196,15 @@ async fn init_state(
         AuthConfig::default(),
     ));
     let logs_backend = Arc::new(LogsAuditService::new(Arc::clone(&storage)));
+    let archive_store = load_archive_store()?;
+    let backup_cipher = load_backup_cipher()?;
+    let memory_backend = Arc::new(MemoryService::new(
+        Arc::clone(&storage),
+        Arc::clone(&logs_backend),
+        Arc::clone(&registry),
+        archive_store,
+        backup_cipher,
+    ));
     let discord_port: Arc<dyn DiscordPort> = Arc::new(InMemoryDiscordFake::new());
     let bots_ctrl = Arc::new(BotFleetController::new(
         BotSupervisor::new(),
@@ -185,7 +226,7 @@ async fn init_state(
             llm_router::stub_backend(),
         ))),
         Arc::new(InProcessServiceClient::new(
-            Arc::new(memory::stub_backend()),
+            Arc::clone(&memory_backend) as Arc<dyn HealthBackend>
         )),
         Arc::new(InProcessServiceClient::new(Arc::new(
             persona::stub_backend(),
@@ -217,6 +258,7 @@ async fn init_state(
         logs: Arc::clone(&logs_backend),
         settings: registry,
         bots: bots_ctrl,
+        memory: memory_backend,
         secure_cookies: !dev_mode,
     };
 

@@ -7,6 +7,7 @@
 //! and embedded React/Vite dashboard static serving.
 
 pub mod fleet_ctrl;
+pub(crate) mod memory_routes;
 pub mod openapi;
 pub mod static_ui;
 
@@ -32,6 +33,7 @@ use core_types::{BotId, Scope, ServiceDescriptor};
 use jiff::Timestamp;
 use llm_router::{ChainTarget, ModelSlot};
 use logs_audit::{LogsAuditService, LogsError, NewConversationEntry, NewErrorEntry, NewEventEntry};
+use memory::MemoryService;
 use persona::PersonaConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -70,6 +72,7 @@ pub struct ApiState {
     pub logs: Arc<LogsAuditService>,
     pub settings: Arc<SettingsRegistry>,
     pub bots: Arc<BotFleetController>,
+    pub memory: Arc<MemoryService>,
     pub secure_cookies: bool,
 }
 
@@ -215,6 +218,7 @@ pub fn build_api_router(state: ApiState) -> Router {
             put(set_retention_handler),
         )
         .route("/api/v1/logs/retention/run", post(run_retention_handler))
+        .merge(memory_routes::memory_routes())
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -239,7 +243,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
 }
 
 #[derive(Debug)]
-struct ApiError {
+pub(crate) struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
@@ -393,7 +397,7 @@ impl From<FleetCtrlError> for ApiError {
     }
 }
 
-async fn authenticate(
+pub(crate) async fn authenticate(
     state: &ApiState,
     headers: &HeaderMap,
     method: &Method,

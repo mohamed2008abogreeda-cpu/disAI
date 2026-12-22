@@ -47,6 +47,15 @@ pub const PERM_SEND_AS_BOT: &str = "send_as_bot";
 /// Permission required to manage model providers and fallback chains.
 pub const PERM_PROVIDERS_MANAGE: &str = "providers.manage";
 
+/// Permission required to review extracted memory queue items.
+pub const PERM_MEMORY_REVIEW: &str = "memory.review";
+
+/// Permission required to run or restore encrypted memory archive backups.
+pub const PERM_MEMORY_ARCHIVE_RESTORE: &str = "memory.archive.restore";
+
+/// Permission required to edit memory settings (including server memory isolation).
+pub const PERM_SETTINGS_EDIT_MEMORY: &str = "settings.edit:memory";
+
 /// Permissions that **only the owner** may ever grant (PRD section 7.10, invariant I-10).
 pub const OWNER_ONLY_PERMISSIONS: &[&str] = &[PERM_PERMISSIONS_GRANT, PERM_LOGS_CONVERSATIONS];
 

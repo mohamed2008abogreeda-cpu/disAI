@@ -7,6 +7,7 @@ use dashboard_api::{build_api_router, ApiState, BotFleetController};
 use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
 use llm_router::{LlmError, LlmProvider, LlmRequest, LlmResponse, LlmRouter, ProviderQuota};
 use logs_audit::LogsAuditService;
+use memory::{ArchiveStore, BackupCipher, InMemoryDriveFake, MemoryService};
 use serde_json::{json, Value};
 use settings::SettingsRegistry;
 use std::sync::Arc;
@@ -99,6 +100,15 @@ async fn setup_harness() -> TestHarness {
     bots.set_secrets_to_redact(vec!["top-secret-phrase-xyz".to_owned()])
         .unwrap();
 
+    let archive: Arc<dyn ArchiveStore> = Arc::new(InMemoryDriveFake::new());
+    let memory = Arc::new(MemoryService::new(
+        storage.clone(),
+        logs.clone(),
+        settings.clone(),
+        archive,
+        BackupCipher::generate_ephemeral(),
+    ));
+
     let app = build_api_router(ApiState {
         storage,
         cipher,
@@ -106,6 +116,7 @@ async fn setup_harness() -> TestHarness {
         logs,
         settings,
         bots,
+        memory,
         secure_cookies: false,
     });
 

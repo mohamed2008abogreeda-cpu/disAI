@@ -313,6 +313,31 @@ impl LogsAuditService {
         Ok((tombstone, purged_rows))
     }
 
+    /// Purges all conversation log content belonging to `user_id` (invariant I-2 `/forget-me`).
+    pub async fn purge_user_conversations(
+        &self,
+        user_id: &str,
+        actor_id: &str,
+    ) -> Result<u64, LogsError> {
+        let purged_rows = self.storage.purge_user_conversations(user_id).await?;
+        let detail = serde_json::json!({
+            "purged_rows": purged_rows,
+        })
+        .to_string();
+        self.append_audit(actor_id, "logs.user.purge", user_id, &detail, &[])
+            .await?;
+        Ok(purged_rows)
+    }
+
+    /// Exports non-deleted bot-directed conversation log entries for `user_id` (`/profile export`).
+    pub async fn export_user_conversations(
+        &self,
+        user_id: &str,
+        limit: i64,
+    ) -> Result<Vec<ConversationLogRecord>, LogsError> {
+        Ok(self.storage.list_user_conversations(user_id, limit).await?)
+    }
+
     /// Lists tombstones, optionally filtered by guild.
     pub async fn list_tombstones(
         &self,

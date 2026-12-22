@@ -6,4 +6,113 @@ import "fleet/common/v1/common.proto";
 
 service MemoryService {
   rpc HealthCheck(fleet.common.v1.HealthCheckRequest) returns (fleet.common.v1.HealthCheckResponse);
+  rpc Remember(RememberRequest) returns (MemoryItem);
+  rpc Recall(RecallRequest) returns (RecallResponse);
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  rpc UpsertProfile(UpsertProfileRequest) returns (ProfileCardDto);
+  rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
+  rpc ForgetMe(ForgetMeRequest) returns (ForgetMeResponse);
+  rpc SetGuildIsolation(SetGuildIsolationRequest) returns (GuildIsolationResponse);
+  rpc GetGuildIsolation(GetGuildIsolationRequest) returns (GuildIsolationResponse);
+}
+
+message MemoryItem {
+  string id = 1;
+  string scope = 2;
+  string bot_id = 3;
+  string kind = 4;
+  string text = 5;
+  bool pinned = 6;
+  string source_guild_id = 7;
+  string source_user_id = 8;
+  string review_status = 9;
+  int64 created_at_unix = 10;
+  int64 last_recalled_at_unix = 11;
+}
+
+message RememberRequest {
+  string bot_id = 1;
+  string guild_id = 2;
+  string user_id = 3;
+  string kind = 4;
+  string text = 5;
+  bool pinned = 6;
+}
+
+message RecallRequest {
+  string guild_id = 1;
+  string user_id = 2;
+  string bot_id = 3;
+  string query = 4;
+  uint32 limit = 5;
+}
+
+message RecallResponse {
+  repeated MemoryItem items = 1;
+}
+
+message ProfileCardDto {
+  string user_id = 1;
+  repeated string names = 2;
+  repeated string nicknames = 3;
+  string address_as = 4;
+  string dialect = 5;
+  repeated string style_notes = 6;
+  repeated string interests = 7;
+  string relationship_notes = 8;
+  string avatar_description = 9;
+  string timezone = 10;
+  int64 updated_at_unix = 11;
+}
+
+message GetProfileRequest {
+  string user_id = 1;
+}
+
+message GetProfileResponse {
+  bool found = 1;
+  ProfileCardDto profile = 2;
+}
+
+message UpsertProfileRequest {
+  ProfileCardDto profile = 1;
+  string actor_id = 2;
+}
+
+message DeleteProfileRequest {
+  string user_id = 1;
+  string actor_id = 2;
+}
+
+message DeleteProfileResponse {
+  bool deleted = 1;
+}
+
+message ForgetMeRequest {
+  string user_id = 1;
+  string actor_id = 2;
+}
+
+message ForgetMeResponse {
+  uint64 deleted_memories = 1;
+  bool deleted_profile = 2;
+  uint64 purged_conversation_rows = 3;
+  bool backup_purge_queued = 4;
+}
+
+message SetGuildIsolationRequest {
+  string guild_id = 1;
+  bool isolated = 2;
+  bool keep_local = 3;
+  string actor_id = 4;
+}
+
+message GetGuildIsolationRequest {
+  string guild_id = 1;
+}
+
+message GuildIsolationResponse {
+  string guild_id = 1;
+  bool shared_memory_enabled = 2;
+  uint64 affected_entries = 3;
 }

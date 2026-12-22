@@ -15,6 +15,7 @@ use llm_router::{
     ChatMessage, ChatRole, Clock, LlmError, LlmRequest, LlmRouter, ModelSlot, RequestPriority,
 };
 use logs_audit::{LogsAuditService, LogsError, NewConversationEntry};
+use memory::{ExtractTurnInput, MemoryError, MemoryService, ProfileCard};
 use persona::{PersonaConfig, PersonaError, PersonaRegistry, HARD_RULES_LAYER};
 use serde::{Deserialize, Serialize};
 use service_api::StaticHealthBackend;
@@ -62,6 +63,9 @@ pub enum OrchestratorError {
     #[error("logs error: {0}")]
     Logs(#[from] LogsError),
 
+    #[error("memory error: {0}")]
+    Memory(#[from] MemoryError),
+
     #[error("trigger filter lock poisoned")]
     LockPoisoned,
 }
@@ -75,6 +79,7 @@ pub enum TriggerReason {
     Reply,
     TriggerWord,
     ActiveWindow,
+    Command,
 }
 
 type WindowKey = (BotId, String, UserId);
@@ -115,6 +120,9 @@ impl TriggerFilter {
         }
         if msg.is_reply_to_bot {
             return Ok(Some(TriggerReason::Reply));
+        }
+        if is_memory_privacy_command(&msg.content) {
+            return Ok(Some(TriggerReason::Command));
         }
         if persona
             .trigger_words
@@ -503,6 +511,7 @@ pub struct TurnEngine {
     discord: Arc<dyn DiscordPort>,
     logs: Arc<LogsAuditService>,
     settings: Arc<SettingsRegistry>,
+    memory: Option<Arc<MemoryService>>,
     secrets_to_redact: Vec<String>,
     budgets: PromptBudgets,
 }
@@ -525,9 +534,17 @@ impl TurnEngine {
             discord,
             logs,
             settings,
+            memory: None,
             secrets_to_redact: Vec::new(),
             budgets: PromptBudgets::default(),
         }
+    }
+
+    /// Attaches the Phase 4 [`MemoryService`] for profile/memory injection, commands, and extraction.
+    #[must_use]
+    pub fn with_memory(mut self, memory: Arc<MemoryService>) -> Self {
+        self.memory = Some(memory);
+        self
     }
 
     /// Configures additional secret values to redact from replies and logs (invariant I-5).
@@ -601,6 +618,37 @@ impl TurnEngine {
 
         let redact_refs: Vec<&str> = self.secrets_to_redact.iter().map(String::as_str).collect();
 
+        // Handle built-in `/forget-me`, `/profile`, and `/privacy` commands when memory is wired.
+        if let Some(memory) = &self.memory {
+            if let Some(cmd_reply) = self
+                .try_handle_memory_command(bot_id, msg, memory, &redact_refs)
+                .await?
+            {
+                let dialect = self.resolve_dialect(bot_id, msg, &persona_ver.config);
+                let safe_reply = redact_secrets(&cmd_reply, &redact_refs);
+                let chunks = split_discord_message(&safe_reply, DISCORD_MAX_MESSAGE_CHARS);
+                for chunk in &chunks {
+                    self.discord
+                        .send_message(OutboundMessage {
+                            bot_id: bot_id.clone(),
+                            guild_id: msg.guild_id.clone(),
+                            channel_id: msg.channel_id.clone(),
+                            reply_to_message_id: Some(msg.message_id.clone()),
+                            content: chunk.clone(),
+                            is_dm: msg.is_dm,
+                        })
+                        .await?;
+                }
+                return Ok(TurnOutcome::Replied {
+                    reason,
+                    dialect,
+                    content: safe_reply,
+                    chunks_sent: chunks.len(),
+                    estimated_prompt_tokens: 0,
+                });
+            }
+        }
+
         self.logs
             .record_conversation_entry(
                 NewConversationEntry {
@@ -618,15 +666,29 @@ impl TurnEngine {
             )
             .await?;
 
+        let mem_ctx = match &self.memory {
+            Some(memory) => {
+                memory
+                    .build_prompt_context(
+                        bot_id.as_str(),
+                        msg.guild_id.as_str(),
+                        msg.author_id.as_str(),
+                        &msg.content,
+                    )
+                    .await?
+            }
+            None => memory::TurnMemoryContext::default(),
+        };
+
         let dialect = self.resolve_dialect(bot_id, msg, &persona_ver.config);
         let assembled = assemble_prompt(&PromptContext {
             persona: &persona_ver.config,
             target_dialect: dialect,
-            speaker_profile_snippet: None,
-            style_notes: &[],
+            speaker_profile_snippet: mem_ctx.speaker_profile_snippet.as_deref(),
+            style_notes: &mem_ctx.style_notes,
             learned_lessons: &[],
             recent_messages: &[],
-            relevant_memories: &[],
+            relevant_memories: &mem_ctx.relevant_memories,
             user_message: &msg.content,
             budgets: self.budgets,
         });
@@ -679,6 +741,18 @@ impl TurnEngine {
         self.triggers
             .mark_replied(bot_id, &msg.channel_id, &msg.author_id, window_secs)?;
 
+        if let Some(memory) = &self.memory {
+            let _ = memory
+                .extract_from_turn(ExtractTurnInput {
+                    bot_id: bot_id.to_string(),
+                    source_guild_id: msg.guild_id.to_string(),
+                    source_user_id: msg.author_id.to_string(),
+                    user_message: msg.content.clone(),
+                    assistant_reply: safe_reply.clone(),
+                })
+                .await;
+        }
+
         Ok(TurnOutcome::Replied {
             reason,
             dialect,
@@ -687,4 +761,142 @@ impl TurnEngine {
             estimated_prompt_tokens: assembled.estimated_tokens,
         })
     }
+
+    async fn try_handle_memory_command(
+        &self,
+        _bot_id: &BotId,
+        msg: &InboundMessage,
+        memory: &MemoryService,
+        _redact_refs: &[&str],
+    ) -> Result<Option<String>, OrchestratorError> {
+        let trimmed = msg.content.trim();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if lower == "/privacy" || lower.starts_with("/privacy ") {
+            let providers: Vec<String> = self
+                .router
+                .list_providers()
+                .map(|list| list.into_iter().map(|p| p.provider_id).collect())
+                .unwrap_or_default();
+            let notice = memory
+                .privacy_disclosure(msg.guild_id.as_str(), &providers)
+                .await?;
+            return Ok(Some(notice));
+        }
+
+        if lower == "/forget-me" || lower == "/forget_me" {
+            let res = memory
+                .forget_me(msg.author_id.as_str(), msg.author_id.as_str())
+                .await?;
+            return Ok(Some(format!(
+                "تم حذف بياناتك ({} ذكريات، حذف الملف الشخصي: {}، تطهير {} سجل محادثة، وتمت جدولة الحذف من النسخة الاحتياطية).",
+                res.deleted_memories,
+                res.deleted_profile,
+                res.purged_conversation_rows
+            )));
+        }
+
+        if lower == "/profile" || lower.starts_with("/profile ") {
+            let rest = trimmed.get(8..).unwrap_or("").trim();
+            let user_id = msg.author_id.as_str();
+            if rest.is_empty() || rest.eq_ignore_ascii_case("view") {
+                return match memory.get_profile(user_id).await? {
+                    Some(card) => Ok(Some(format!(
+                        "بطاقتك / Profile ({user_id}):\n{}",
+                        serde_json::to_string_pretty(&card).unwrap_or_default()
+                    ))),
+                    None => Ok(Some(format!(
+                        "لا توجد بطاقة شخصية محفوظة لك بعد ({user_id}). يمكنك التعديل عبر `/profile edit name <الاسم>`."
+                    ))),
+                };
+            }
+            if rest.eq_ignore_ascii_case("delete") {
+                let deleted = memory.delete_profile(user_id, user_id).await?;
+                return Ok(Some(if deleted {
+                    "تم حذف بطاقتك الشخصية بنجاح.".to_owned()
+                } else {
+                    "لا توجد بطاقة شخصية لحذفها.".to_owned()
+                }));
+            }
+            if rest.eq_ignore_ascii_case("export") {
+                let exported = memory.export_user_data(user_id, user_id).await?;
+                let json = serde_json::to_string_pretty(&exported).unwrap_or_default();
+                return Ok(Some(format!("تصدير بياناتك (JSON):\n{json}")));
+            }
+            if let Some(edit_args) = rest
+                .strip_prefix("edit ")
+                .or_else(|| rest.strip_prefix("EDIT "))
+            {
+                let mut parts = edit_args.trim().splitn(2, char::is_whitespace);
+                let field = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+                let value = parts.next().unwrap_or("").trim();
+                if value.is_empty() {
+                    return Ok(Some(
+                        "الصيغة: `/profile edit <name|nickname|address_as|dialect|timezone|interests|avatar|relationship> <value>`".to_owned(),
+                    ));
+                }
+                let mut card = memory
+                    .get_profile(user_id)
+                    .await?
+                    .unwrap_or_else(|| ProfileCard::empty(user_id));
+                match field.as_str() {
+                    "name" => card.names = vec![value.to_owned()],
+                    "nickname" => {
+                        if !card.nicknames.iter().any(|n| n == value) {
+                            card.nicknames.push(value.to_owned());
+                        }
+                    }
+                    "address_as" => card.address_as = Some(value.to_owned()),
+                    "dialect" => card.dialect = Some(value.to_owned()),
+                    "timezone" => card.timezone = Some(value.to_owned()),
+                    "avatar" | "avatar_description" => card.avatar_description = Some(value.to_owned()),
+                    "relationship" | "relationship_notes" => {
+                        card.relationship_notes = Some(value.to_owned())
+                    }
+                    "interests" => {
+                        card.interests = value
+                            .split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                    }
+                    _ => {
+                        return Ok(Some(format!(
+                            "حقل غير معروف `{field}`. الحقول المتاحة: name, nickname, address_as, dialect, timezone, interests, avatar, relationship."
+                        )));
+                    }
+                }
+                match memory.upsert_profile(card, user_id).await {
+                    Ok(saved) => {
+                        return Ok(Some(format!(
+                            "تم تحديث بطاقتك الشخصية بنجاح (updated_at={}).",
+                            saved.updated_at_unix
+                        )));
+                    }
+                    Err(MemoryError::SecretRejected(_)) => {
+                        return Ok(Some(
+                            "تم رفض القيمة لأنها تبدو كسر أو رقم بطاقة/هوية ولا يُسمح بحفظها."
+                                .to_owned(),
+                        ));
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            return Ok(Some(
+                "أوامر `/profile`: `view` | `edit <field> <value>` | `export` | `delete`".to_owned(),
+            ));
+        }
+
+        Ok(None)
+    }
+}
+
+fn is_memory_privacy_command(content: &str) -> bool {
+    let lower = content.trim_start().to_ascii_lowercase();
+    lower == "/privacy"
+        || lower.starts_with("/privacy ")
+        || lower == "/forget-me"
+        || lower == "/forget_me"
+        || lower == "/profile"
+        || lower.starts_with("/profile ")
 }
