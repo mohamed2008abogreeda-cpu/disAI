@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "../../proto/fleet/llm_router/v1/llm_router.proto",
             "../../proto/fleet/memory/v1/memory.proto",
             "../../proto/fleet/persona/v1/persona.proto",
+            "../../proto/fleet/learning/v1/learning.proto",
             "../../proto/fleet/tools/v1/tools.proto",
             "../../proto/fleet/scheduler/v1/scheduler.proto",
             "../../proto/fleet/voice/v1/voice.proto",

@@ -13,6 +13,7 @@ clap = { workspace = true }
 core-types = { workspace = true }
 dashboard-api = { workspace = true }
 discord-adapter = { workspace = true }
+learning = { workspace = true }
 llm-router = { workspace = true }
 logs-audit = { workspace = true }
 media = { workspace = true }

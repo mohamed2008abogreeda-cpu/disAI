@@ -179,6 +179,9 @@ async fn init_state(
         Arc::new(InProcessServiceClient::new(Arc::new(
             persona::stub_backend(),
         ))),
+        Arc::new(InProcessServiceClient::new(Arc::new(
+            learning::stub_backend(),
+        ))),
         Arc::new(InProcessServiceClient::new(Arc::new(tools::stub_backend()))),
         Arc::new(InProcessServiceClient::new(Arc::new(
             scheduler::stub_backend(),
@@ -407,7 +410,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(lite.services.len(), 13);
+        assert_eq!(lite.services.len(), 14);
         let lite_voice = lite
             .settings_client
             .get_setting(GetSettingReq {
@@ -428,7 +431,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(full.services.len(), 13);
+        assert_eq!(full.services.len(), 14);
         let full_voice = full
             .settings_client
             .get_setting(GetSettingReq {
@@ -491,7 +494,7 @@ mod tests {
             .await
             .unwrap();
         assert!(metrics_buf.starts_with("HTTP/1.1 200 OK"));
-        assert!(metrics_buf.contains("fleet_services_healthy{profile=\"lite\"} 13"));
+        assert!(metrics_buf.contains("fleet_services_healthy{profile=\"lite\"} 14"));
 
         let mut api_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         api_stream

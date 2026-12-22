@@ -66,6 +66,11 @@ pub mod proto {
                 tonic::include_proto!("fleet.persona.v1");
             }
         }
+        pub mod learning {
+            pub mod v1 {
+                tonic::include_proto!("fleet.learning.v1");
+            }
+        }
         pub mod tools {
             pub mod v1 {
                 tonic::include_proto!("fleet.tools.v1");

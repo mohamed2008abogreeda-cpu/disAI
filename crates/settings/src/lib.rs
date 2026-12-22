@@ -888,6 +888,147 @@ pub fn core_setting_definitions() -> Vec<SettingDef> {
             help_i18n: "settings.persona.dialect.help".to_owned(),
             level: SettingLevel::Basic,
         },
+        SettingDef {
+            key: "learning.enabled".to_owned(),
+            value_type: SettingType::Bool,
+            default: SettingValue::Bool(true),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Sensitive,
+            title_i18n: "settings.learning.enabled.title".to_owned(),
+            help_i18n: "settings.learning.enabled.help".to_owned(),
+            level: SettingLevel::Basic,
+        },
+        SettingDef {
+            key: "learning.frozen".to_owned(),
+            value_type: SettingType::Bool,
+            default: SettingValue::Bool(false),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Sensitive,
+            title_i18n: "settings.learning.frozen.title".to_owned(),
+            help_i18n: "settings.learning.frozen.help".to_owned(),
+            level: SettingLevel::Basic,
+        },
+        SettingDef {
+            key: "learning.signals.reactions".to_owned(),
+            value_type: SettingType::Bool,
+            default: SettingValue::Bool(true),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.signals.reactions.title".to_owned(),
+            help_i18n: "settings.learning.signals.reactions.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.signals.corrections".to_owned(),
+            value_type: SettingType::Bool,
+            default: SettingValue::Bool(true),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.signals.corrections.title".to_owned(),
+            help_i18n: "settings.learning.signals.corrections.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.min_distinct_supporters".to_owned(),
+            value_type: SettingType::Int {
+                min: Some(2),
+                max: Some(10),
+            },
+            default: SettingValue::Int(2),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Sensitive,
+            title_i18n: "settings.learning.min_distinct_supporters.title".to_owned(),
+            help_i18n: "settings.learning.min_distinct_supporters.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.max_active_lessons".to_owned(),
+            value_type: SettingType::Int {
+                min: Some(1),
+                max: Some(100),
+            },
+            default: SettingValue::Int(30),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.max_active_lessons.title".to_owned(),
+            help_i18n: "settings.learning.max_active_lessons.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.lesson_max_chars".to_owned(),
+            value_type: SettingType::Int {
+                min: Some(50),
+                max: Some(500),
+            },
+            default: SettingValue::Int(200),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.lesson_max_chars.title".to_owned(),
+            help_i18n: "settings.learning.lesson_max_chars.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.lesson_expiry_days".to_owned(),
+            value_type: SettingType::Int {
+                min: Some(7),
+                max: Some(365),
+            },
+            default: SettingValue::Int(90),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.lesson_expiry_days.title".to_owned(),
+            help_i18n: "settings.learning.lesson_expiry_days.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.max_proposals_per_week".to_owned(),
+            value_type: SettingType::Int {
+                min: Some(0),
+                max: Some(50),
+            },
+            default: SettingValue::Int(5),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.max_proposals_per_week.title".to_owned(),
+            help_i18n: "settings.learning.max_proposals_per_week.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.reflection.daily_cap".to_owned(),
+            value_type: SettingType::Int {
+                min: Some(0),
+                max: Some(200),
+            },
+            default: SettingValue::Int(20),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.reflection.daily_cap.title".to_owned(),
+            help_i18n: "settings.learning.reflection.daily_cap.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
+        SettingDef {
+            key: "learning.reflection.model_slot".to_owned(),
+            value_type: SettingType::Enum {
+                options: vec!["memory".to_owned(), "chat".to_owned()],
+            },
+            default: SettingValue::String("memory".to_owned()),
+            scopes: vec![ScopeKind::Global, ScopeKind::Bot],
+            permission: "settings.edit:learning".to_owned(),
+            risk: RiskLevel::Normal,
+            title_i18n: "settings.learning.reflection.model_slot.title".to_owned(),
+            help_i18n: "settings.learning.reflection.model_slot.help".to_owned(),
+            level: SettingLevel::Advanced,
+        },
     ]
 }
 
@@ -1051,5 +1192,41 @@ mod tests {
             )
             .unwrap();
         assert_eq!(resolved.value, SettingValue::Int(3));
+    }
+
+    #[test]
+    fn learning_settings_enforce_i15_supporter_floor() {
+        let registry = SettingsRegistry::with_core_defaults().unwrap();
+        let default_min = registry
+            .resolve("learning.min_distinct_supporters", &SettingLookup::default())
+            .unwrap();
+        assert_eq!(default_min.value, SettingValue::Int(2));
+
+        let too_low = registry.set(
+            "learning.min_distinct_supporters",
+            Scope::Bot("b1".to_owned()),
+            SettingValue::Int(1),
+            "owner",
+        );
+        assert!(matches!(too_low, Err(SettingsError::Validation { .. })));
+
+        registry
+            .set(
+                "learning.min_distinct_supporters",
+                Scope::Bot("b1".to_owned()),
+                SettingValue::Int(3),
+                "owner",
+            )
+            .unwrap();
+        let updated = registry
+            .resolve(
+                "learning.min_distinct_supporters",
+                &SettingLookup {
+                    bot_id: Some("b1".to_owned()),
+                    ..SettingLookup::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.value, SettingValue::Int(3));
     }
 }
