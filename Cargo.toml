@@ -73,6 +73,7 @@ subtle = "2.6"
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["net"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
 tonic-build = { version = "0.12", default-features = false, features = ["prost", "transport"] }
 tower = { version = "0.5", features = ["util"] }
