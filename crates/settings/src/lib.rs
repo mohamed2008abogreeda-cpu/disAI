@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! Typed settings registry, hierarchical resolution, validation, change history,
 //! and live-reload notifications (PRD section 7.13).
@@ -13,6 +16,9 @@ use service_api::{
 };
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use storage::{
+    AuditEventRecord, SettingHistoryRecord, SettingValueRecord, StorageError, StoragePort,
+};
 use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -44,6 +50,9 @@ pub enum SettingsError {
 
     #[error("internal lock poisoned")]
     LockPoisoned,
+
+    #[error("storage error: {0}")]
+    Storage(#[from] StorageError),
 }
 
 impl From<SettingsError> for ServiceError {
@@ -54,7 +63,9 @@ impl From<SettingsError> for ServiceError {
             | SettingsError::DisallowedScope { .. }
             | SettingsError::Validation { .. }
             | SettingsError::InvalidDefault { .. } => Self::InvalidArgument(err.to_string()),
-            SettingsError::LockPoisoned => Self::Internal(err.to_string()),
+            SettingsError::LockPoisoned | SettingsError::Storage(_) => {
+                Self::Internal(err.to_string())
+            }
         }
     }
 }
@@ -460,6 +471,123 @@ impl SettingsRegistry {
             .collect();
         defs.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(defs)
+    }
+
+    /// Returns a single setting definition by exact key, if registered.
+    pub fn get_definition(&self, key: &str) -> Result<Option<SettingDef>, SettingsError> {
+        let guard = self.state.read().map_err(|_| SettingsError::LockPoisoned)?;
+        Ok(guard.definitions.get(key).cloned())
+    }
+
+    /// Loads persisted overrides from `storage` into memory without writing audit events.
+    pub async fn hydrate_from_storage(
+        &self,
+        storage: &dyn StoragePort,
+    ) -> Result<usize, SettingsError> {
+        let values = storage.list_setting_values().await?;
+        let mut loaded = 0usize;
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| SettingsError::LockPoisoned)?;
+
+        for row in values {
+            let Some(def) = guard.definitions.get(&row.key) else {
+                continue;
+            };
+            if !def.scopes.contains(&row.scope.kind()) {
+                continue;
+            }
+            if let Ok(parsed) = SettingValue::from_json_for_type(&row.value_json, &def.value_type) {
+                if validate_value(&row.key, &def.value_type, &parsed).is_ok() {
+                    guard.overrides.insert((row.key, row.scope), parsed);
+                    loaded += 1;
+                }
+            }
+        }
+
+        if loaded > 0 {
+            guard.revision += 1;
+            let snapshot = build_snapshot(&guard);
+            drop(guard);
+            let _ = self.tx.send(snapshot);
+        }
+        Ok(loaded)
+    }
+
+    /// Updates a setting, persists its value and history, broadcasts live reload, and audits it.
+    pub async fn set_persisted(
+        &self,
+        storage: &dyn StoragePort,
+        key: &str,
+        scope: Scope,
+        value: SettingValue,
+        updated_by: impl Into<String>,
+    ) -> Result<SettingChangeRecord, SettingsError> {
+        let actor = updated_by.into();
+        let record = self.set(key, scope.clone(), value, actor.clone())?;
+
+        let prev_json = record
+            .previous_value
+            .as_ref()
+            .map(SettingValue::to_json)
+            .transpose()
+            .map_err(|e| SettingsError::Validation {
+                key: key.to_owned(),
+                reason: e.to_string(),
+            })?;
+        let new_json = record
+            .new_value
+            .as_ref()
+            .map(SettingValue::to_json)
+            .transpose()
+            .map_err(|e| SettingsError::Validation {
+                key: key.to_owned(),
+                reason: e.to_string(),
+            })?;
+
+        let now = record.updated_at.as_second();
+        if let Some(ref val_json) = new_json {
+            storage
+                .upsert_setting_value(&SettingValueRecord {
+                    key: key.to_owned(),
+                    scope: scope.clone(),
+                    value_json: val_json.clone(),
+                    updated_by: actor.clone(),
+                    updated_at_unix: now,
+                })
+                .await?;
+        }
+        storage
+            .insert_setting_history(&SettingHistoryRecord {
+                id: record.id.to_string(),
+                key: key.to_owned(),
+                scope: scope.clone(),
+                previous_value_json: prev_json.clone(),
+                new_value_json: new_json.clone(),
+                updated_by: actor.clone(),
+                updated_at_unix: now,
+            })
+            .await?;
+
+        let detail = serde_json::json!({
+            "scope": scope,
+            "previous": prev_json,
+            "new": new_json,
+        })
+        .to_string();
+        storage
+            .append_audit_event(&AuditEventRecord {
+                id: Uuid::new_v4().to_string(),
+                actor_id: actor,
+                action: "settings.update".to_owned(),
+                target: key.to_owned(),
+                detail_json: detail,
+                created_at_unix: now,
+            })
+            .await?;
+
+        Ok(record)
     }
 }
 

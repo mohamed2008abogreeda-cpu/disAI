@@ -1,34 +1,66 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! All-in-one binary running all Bot Fleet services in one process (PRD section 5.3).
 
-use anyhow::Context;
+use anyhow::{bail, Context};
+use auth_perms::{AuthConfig, AuthPermsService};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use core_types::{ProfileMode, Scope, ServiceHealth, ServiceState};
+use dashboard_api::{build_api_router, ApiState};
+use logs_audit::LogsAuditService;
 use serde::Serialize;
-use service_api::{InProcessServiceClient, InProcessSettingsClient, ServiceClient, SettingsClient};
+use service_api::{
+    HealthBackend, InProcessServiceClient, InProcessSettingsClient, ServiceClient, SettingsClient,
+};
 use settings::{SettingValue, SettingsRegistry, SettingsService};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
+use storage::{SecretCipher, SqliteStorage, StoragePort, MASTER_KEY_ENV};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing::{info, warn};
 
 /// CLI and environment configuration for the `fleet` all-in-one binary.
 #[derive(Debug, Parser)]
 #[command(name = "fleet", version, about = "Bot Fleet all-in-one host")]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Resource profile (`lite` for Free tier, `full` for paid tier).
     #[arg(long, env = "FLEET_PROFILE", default_value = "lite")]
     profile: ProfileMode,
 
-    /// Socket address for the HTTP `/healthz` and `/metrics` endpoints.
+    /// Socket address for the HTTP `/healthz`, `/metrics`, and `/api/v1` endpoints.
     #[arg(long, env = "FLEET_LISTEN_ADDR", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
+
+    /// SQLite database URL (WAL mode enabled automatically).
+    #[arg(
+        long,
+        env = "FLEET_DATABASE_URL",
+        default_value = "sqlite://fleet.db?mode=rwc"
+    )]
+    database_url: String,
+
+    /// Enables development mode (allows starting without FLEET_MASTER_KEY and non-Secure cookies).
+    #[arg(long, env = "FLEET_DEV_MODE", default_value_t = false)]
+    dev: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Generates a new FLEET_MASTER_KEY and prints it once with a recovery warning.
+    Init,
 }
 
 #[derive(Clone)]
@@ -36,6 +68,8 @@ struct AppState {
     profile: ProfileMode,
     settings_client: Arc<dyn SettingsClient>,
     services: Vec<Arc<dyn ServiceClient>>,
+    api: ApiState,
+    logs: Arc<LogsAuditService>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,10 +79,57 @@ struct HealthzPayload {
     services: Vec<ServiceHealth>,
 }
 
-async fn init_state(profile: ProfileMode) -> anyhow::Result<AppState> {
+fn load_master_cipher(dev_mode: bool) -> anyhow::Result<SecretCipher> {
+    match SecretCipher::from_env() {
+        Ok(cipher) => Ok(cipher),
+        Err(err) if dev_mode => {
+            warn!(
+                reason = %err,
+                "FLEET_MASTER_KEY unavailable in development mode; using ephemeral in-memory key"
+            );
+            Ok(SecretCipher::generate_ephemeral())
+        }
+        Err(err) => bail!(
+            "refusing to start in non-development mode without a valid {MASTER_KEY_ENV}: {err}. \
+             Run `fleet init` to generate one."
+        ),
+    }
+}
+
+fn run_init() {
+    let key = SecretCipher::generate_key_base64();
+    println!("================================================================");
+    println!("Bot Fleet — First-Run Master Key Setup");
+    println!("================================================================");
+    println!();
+    println!("Set the following environment variable in your host panel:");
+    println!();
+    println!("    {MASTER_KEY_ENV}={}", key.as_str());
+    println!();
+    println!("WARNING: This key is displayed ONCE and is NOT written to disk");
+    println!("or logs. Store it in a password manager. Losing it makes all");
+    println!("stored secrets and TOTP configurations unrecoverable.");
+    println!("================================================================");
+}
+
+async fn init_state(
+    profile: ProfileMode,
+    database_url: &str,
+    cipher: SecretCipher,
+    dev_mode: bool,
+) -> anyhow::Result<AppState> {
+    let sqlite = SqliteStorage::connect(database_url)
+        .await
+        .context("failed to initialize SQLite storage and run migrations")?;
+    let storage: Arc<dyn StoragePort> = Arc::new(sqlite);
+
     let registry = Arc::new(
         SettingsRegistry::with_core_defaults().context("failed to initialize settings registry")?,
     );
+    registry
+        .hydrate_from_storage(storage.as_ref())
+        .await
+        .context("failed to hydrate settings from storage")?;
     registry
         .set(
             "ops.profile",
@@ -58,11 +139,30 @@ async fn init_state(profile: ProfileMode) -> anyhow::Result<AppState> {
         )
         .context("failed to apply initial ops.profile setting")?;
 
+    // Voice runs only in `full` by default, though its stub descriptor stays inspectable.
+    if profile == ProfileMode::Full {
+        registry
+            .set(
+                "voice.enabled",
+                Scope::Global,
+                SettingValue::Bool(true),
+                "fleet-bootstrap",
+            )
+            .context("failed to enable voice for full profile")?;
+    }
+
     let settings_backend = Arc::new(SettingsService::new(Arc::clone(&registry)));
     let settings_client: Arc<dyn SettingsClient> =
         Arc::new(InProcessSettingsClient::new(settings_backend.clone()));
 
-    let mut services: Vec<Arc<dyn ServiceClient>> = vec![
+    let auth_backend = Arc::new(AuthPermsService::new(
+        Arc::clone(&storage),
+        cipher.clone(),
+        AuthConfig::default(),
+    ));
+    let logs_backend = Arc::new(LogsAuditService::new(Arc::clone(&storage)));
+
+    let services: Vec<Arc<dyn ServiceClient>> = vec![
         Arc::new(InProcessServiceClient::new(settings_backend)),
         Arc::new(InProcessServiceClient::new(Arc::new(
             discord_adapter::stub_backend(),
@@ -84,44 +184,43 @@ async fn init_state(profile: ProfileMode) -> anyhow::Result<AppState> {
             scheduler::stub_backend(),
         ))),
         Arc::new(InProcessServiceClient::new(Arc::new(media::stub_backend()))),
-        Arc::new(InProcessServiceClient::new(Arc::new(
-            auth_perms::stub_backend(),
-        ))),
-        Arc::new(InProcessServiceClient::new(Arc::new(
-            logs_audit::stub_backend(),
-        ))),
+        Arc::new(InProcessServiceClient::new(
+            Arc::clone(&auth_backend) as Arc<dyn HealthBackend>
+        )),
+        Arc::new(InProcessServiceClient::new(
+            Arc::clone(&logs_backend) as Arc<dyn HealthBackend>
+        )),
         Arc::new(InProcessServiceClient::new(Arc::new(
             dashboard_api::stub_backend(),
         ))),
+        Arc::new(InProcessServiceClient::new(Arc::new(voice::stub_backend()))),
     ];
 
-    // Voice runs only in `full` by default, though its stub descriptor stays inspectable.
-    if profile == ProfileMode::Full {
-        registry
-            .set(
-                "voice.enabled",
-                Scope::Global,
-                SettingValue::Bool(true),
-                "fleet-bootstrap",
-            )
-            .context("failed to enable voice for full profile")?;
-    }
-    services.push(Arc::new(InProcessServiceClient::new(Arc::new(
-        voice::stub_backend(),
-    ))));
+    let api = ApiState {
+        storage,
+        cipher,
+        auth: auth_backend,
+        logs: Arc::clone(&logs_backend),
+        settings: registry,
+        secure_cookies: !dev_mode,
+    };
 
     Ok(AppState {
         profile,
         settings_client,
         services,
+        api,
+        logs: logs_backend,
     })
 }
 
 fn build_router(state: AppState) -> Router {
+    let api_router = build_api_router(state.api.clone());
     Router::new()
         .route("/healthz", get(healthz_handler))
         .route("/metrics", get(metrics_handler))
         .with_state(state)
+        .merge(api_router)
 }
 
 async fn healthz_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -243,13 +342,23 @@ fn init_tracing() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    init_tracing();
     let cli = Cli::parse();
 
-    let state = init_state(cli.profile).await?;
-    let service_count = state.services.len();
-    let app = build_router(state);
+    if matches!(cli.command, Some(Command::Init)) {
+        run_init();
+        return Ok(());
+    }
 
+    init_tracing();
+    let cipher = load_master_cipher(cli.dev)?;
+    let state = init_state(cli.profile, &cli.database_url, cipher, cli.dev).await?;
+    let service_count = state.services.len();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let retention_task =
+        Arc::clone(&state.logs).spawn_retention_job(Duration::from_secs(3600), shutdown_rx);
+
+    let app = build_router(state);
     let listener = TcpListener::bind(cli.listen)
         .await
         .with_context(|| format!("failed to bind HTTP listener on {}", cli.listen))?;
@@ -258,14 +367,19 @@ async fn main() -> anyhow::Result<()> {
         profile = %cli.profile,
         listen = %cli.listen,
         services = service_count,
+        dev_mode = cli.dev,
         "fleet all-in-one host started"
     );
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        })
         .await
         .context("HTTP server exited with error")?;
 
+    let _ = retention_task.await;
     info!("fleet host shut down cleanly");
     Ok(())
 }
@@ -275,9 +389,24 @@ mod tests {
     use super::*;
     use service_api::GetSettingReq;
 
+    #[test]
+    fn non_dev_mode_refuses_missing_master_key() {
+        // Ensure env var is unset for this test case.
+        std::env::remove_var(MASTER_KEY_ENV);
+        assert!(load_master_cipher(false).is_err());
+        assert!(load_master_cipher(true).is_ok());
+    }
+
     #[tokio::test]
     async fn lite_and_full_profiles_configure_voice_default() {
-        let lite = init_state(ProfileMode::Lite).await.unwrap();
+        let lite = init_state(
+            ProfileMode::Lite,
+            "sqlite::memory:",
+            SecretCipher::generate_ephemeral(),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(lite.services.len(), 13);
         let lite_voice = lite
             .settings_client
@@ -291,7 +420,14 @@ mod tests {
             .unwrap();
         assert_eq!(lite_voice.value_json, "false");
 
-        let full = init_state(ProfileMode::Full).await.unwrap();
+        let full = init_state(
+            ProfileMode::Full,
+            "sqlite::memory:",
+            SecretCipher::generate_ephemeral(),
+            true,
+        )
+        .await
+        .unwrap();
         assert_eq!(full.services.len(), 13);
         let full_voice = full
             .settings_client
@@ -307,8 +443,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn healthz_and_metrics_endpoints_serve_all_services() {
-        let state = init_state(ProfileMode::Lite).await.unwrap();
+    async fn healthz_metrics_and_openapi_endpoints_serve() {
+        let state = init_state(
+            ProfileMode::Lite,
+            "sqlite::memory:",
+            SecretCipher::generate_ephemeral(),
+            true,
+        )
+        .await
+        .unwrap();
         let app = build_router(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -324,7 +467,6 @@ mod tests {
                 .unwrap();
         });
 
-        // Connect using raw tokio TcpStream to avoid extra HTTP client dependencies in Phase 0.
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         stream
@@ -335,8 +477,8 @@ mod tests {
         stream.read_to_string(&mut buf).await.unwrap();
         assert!(buf.starts_with("HTTP/1.1 200 OK"));
         assert!(buf.contains("\"status\":\"ok\""));
-        assert!(buf.contains("discord-adapter"));
-        assert!(buf.contains("settings"));
+        assert!(buf.contains("auth-perms"));
+        assert!(buf.contains("logs-audit"));
 
         let mut metrics_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         metrics_stream
@@ -350,6 +492,18 @@ mod tests {
             .unwrap();
         assert!(metrics_buf.starts_with("HTTP/1.1 200 OK"));
         assert!(metrics_buf.contains("fleet_services_healthy{profile=\"lite\"} 13"));
+
+        let mut api_stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        api_stream
+            .write_all(
+                b"GET /api/v1/openapi.json HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut api_buf = String::new();
+        api_stream.read_to_string(&mut api_buf).await.unwrap();
+        assert!(api_buf.starts_with("HTTP/1.1 200 OK"));
+        assert!(api_buf.contains("\"openapi\":\"3.1.0\""));
 
         let _ = tx.send(());
         server.await.unwrap();

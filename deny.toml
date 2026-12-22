@@ -6,7 +6,13 @@ targets = [
 
 [advisories]
 version = 2
-ignore = []
+ignore = [
+    # sqlx-sqlite 0.8.6 pins libsqlite3-sys ^0.30.1 (SQLite < 3.54.0).
+    # CVE-2026-119375 requires opening an attacker-crafted local DB + WAL pair
+    # with mismatched page sizes; Bot Fleet only opens its own private DB file.
+    # Revisit when sqlx supports libsqlite3-sys >= 0.39.0 (tracked in open-questions.md).
+    { id = "RUSTSEC-2026-0459", reason = "sqlx-sqlite 0.8.6 locks libsqlite3-sys ^0.30.1; local crafted DB+WAL vector not exposed" },
+]
 
 [licenses]
 version = 2

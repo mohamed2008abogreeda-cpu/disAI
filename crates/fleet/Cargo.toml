@@ -23,6 +23,7 @@ scheduler = { workspace = true }
 serde = { workspace = true }
 service-api = { workspace = true }
 settings = { workspace = true }
+storage = { workspace = true }
 tokio = { workspace = true }
 tools = { workspace = true }
 tracing = { workspace = true }
