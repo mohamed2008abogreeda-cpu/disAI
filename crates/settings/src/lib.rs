@@ -872,6 +872,7 @@ pub fn core_setting_definitions() -> Vec<SettingDef> {
                     "gulf".to_owned(),
                     "iraqi".to_owned(),
                     "maghrebi".to_owned(),
+                    "arabizi".to_owned(),
                     "msa".to_owned(),
                 ],
             },

@@ -6,8 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 core-types = { workspace = true }
+logs-audit = { workspace = true }
+serde = { workspace = true }
 service-api = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+storage = { workspace = true }
