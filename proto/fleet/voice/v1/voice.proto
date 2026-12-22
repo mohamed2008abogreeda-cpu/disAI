@@ -6,4 +6,94 @@ import "fleet/common/v1/common.proto";
 
 service VoiceService {
   rpc HealthCheck(fleet.common.v1.HealthCheckRequest) returns (fleet.common.v1.HealthCheckResponse);
+  rpc JoinChannel(JoinVoiceRequest) returns (JoinVoiceResponse);
+  rpc LeaveChannel(LeaveVoiceRequest) returns (LeaveVoiceResponse);
+  rpc SetDeafMe(SetDeafMeRequest) returns (SetDeafMeResponse);
+  rpc SubmitAudioSegment(AudioSegmentRequest) returns (AudioSegmentResponse);
+  rpc SpeakText(SpeakTextRequest) returns (SpeakTextResponse);
+  rpc GetStudioConfig(GetStudioConfigRequest) returns (StudioConfigMessage);
+  rpc SaveStudioConfig(StudioConfigMessage) returns (StudioConfigMessage);
+}
+
+message JoinVoiceRequest {
+  string bot_id = 1;
+  string guild_id = 2;
+  string channel_id = 3;
+  string trigger = 4;
+  bool require_explicit_consent = 5;
+  repeated string initial_human_members = 6;
+}
+
+message JoinVoiceResponse {
+  bool joined = 1;
+  string text_notice = 2;
+  string spoken_notice = 3;
+  bool replaced_existing = 4;
+}
+
+message LeaveVoiceRequest {
+  string bot_id = 1;
+  string guild_id = 2;
+  string reason = 3;
+}
+
+message LeaveVoiceResponse {
+  bool left = 1;
+}
+
+message SetDeafMeRequest {
+  string guild_id = 1;
+  string user_id = 2;
+  bool deafened = 3;
+}
+
+message SetDeafMeResponse {
+  string user_id = 1;
+  bool deafened = 2;
+}
+
+message AudioSegmentRequest {
+  string bot_id = 1;
+  string guild_id = 2;
+  string speaker_id = 3;
+  bool speaker_is_bot = 4;
+  repeated int32 pcm_samples = 5;
+  string transcript = 6;
+  repeated string bot_names = 7;
+  uint64 now_unix = 8;
+}
+
+message AudioSegmentResponse {
+  bool ignored = 1;
+  string ignore_reason = 2;
+  bool vad_speech_detected = 3;
+  bool should_reply = 4;
+  uint32 daily_decisions_used = 5;
+}
+
+message SpeakTextRequest {
+  string bot_id = 1;
+  string guild_id = 2;
+  string text = 3;
+  string persona_id = 4;
+}
+
+message SpeakTextResponse {
+  string provider_used = 1;
+  string voice_id_used = 2;
+  bool used_fallback = 3;
+  uint32 synthesized_bytes_len = 4;
+}
+
+message GetStudioConfigRequest {
+  string persona_id = 1;
+}
+
+message StudioConfigMessage {
+  string persona_id = 1;
+  string primary_voice_id = 2;
+  string fallback_voice_id = 3;
+  double speed = 4;
+  double pitch_semitones = 5;
+  string preview_text = 6;
 }
