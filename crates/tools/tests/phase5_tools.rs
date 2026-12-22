@@ -23,10 +23,7 @@ impl Tool for StubTool {
     }
 
     async fn run(&self, _ctx: &ToolCallContext, args: Value) -> Result<Value, String> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(args.clone());
+        self.calls.lock().unwrap().push(args.clone());
         Ok(json!({ "ok": true, "tool": self.desc.name, "args": args }))
     }
 }
@@ -250,8 +247,14 @@ impl RawHttpFetcher for FakeHttp {
 async fn ssrf_suite_blocks_private_ipv6_mapped_and_redirects() {
     let guard = SsrfGuard::default();
     let dns = FakeDns(HashMap::from([
-        ("public.example".to_owned(), vec!["93.184.216.34".parse().unwrap()]),
-        ("rebind.example".to_owned(), vec!["10.0.0.5".parse().unwrap()]),
+        (
+            "public.example".to_owned(),
+            vec!["93.184.216.34".parse().unwrap()],
+        ),
+        (
+            "rebind.example".to_owned(),
+            vec!["10.0.0.5".parse().unwrap()],
+        ),
     ]));
 
     let blocked_urls = [
@@ -296,11 +299,16 @@ async fn ssrf_suite_blocks_private_ipv6_mapped_and_redirects() {
         ),
     ]));
     assert!(matches!(
-        guard.safe_fetch("https://public.example/start", &dns, &http).await,
+        guard
+            .safe_fetch("https://public.example/start", &dns, &http)
+            .await,
         Err(SsrfError::BlockedIp(_))
     ));
     assert_eq!(
-        guard.safe_fetch("https://public.example/ok", &dns, &http).await.unwrap(),
+        guard
+            .safe_fetch("https://public.example/ok", &dns, &http)
+            .await
+            .unwrap(),
         "safe page"
     );
 }
@@ -372,7 +380,10 @@ impl AlertDeliveryPort for FakeAlertDelivery {
         if self.fail_dm {
             return Err("DMs closed".to_owned());
         }
-        self.dms.lock().unwrap().push((user_id.to_owned(), message.to_owned()));
+        self.dms
+            .lock()
+            .unwrap()
+            .push((user_id.to_owned(), message.to_owned()));
         Ok(())
     }
 
@@ -380,7 +391,10 @@ impl AlertDeliveryPort for FakeAlertDelivery {
         if self.fail_hidden_channel {
             return Err("no channel".to_owned());
         }
-        self.hidden.lock().unwrap().push((guild_id.to_owned(), message.to_owned()));
+        self.hidden
+            .lock()
+            .unwrap()
+            .push((guild_id.to_owned(), message.to_owned()));
         Ok(())
     }
 

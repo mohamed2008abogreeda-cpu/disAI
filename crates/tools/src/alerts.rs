@@ -80,10 +80,7 @@ impl AlertDispatcher {
                 .buffers
                 .lock()
                 .map_err(|_| "alert buffer lock poisoned".to_owned())?;
-            guard
-                .remove(guild_id)
-                .map(|b| b.events)
-                .unwrap_or_default()
+            guard.remove(guild_id).map(|b| b.events).unwrap_or_default()
         };
         if events.is_empty() {
             return Ok(None);
@@ -93,8 +90,7 @@ impl AlertDispatcher {
         if delivery.send_dm(bot_owner_id, &body).await.is_ok() {
             any_dm_ok = true;
         }
-        if server_owner_id != bot_owner_id
-            && delivery.send_dm(server_owner_id, &body).await.is_ok()
+        if server_owner_id != bot_owner_id && delivery.send_dm(server_owner_id, &body).await.is_ok()
         {
             any_dm_ok = true;
         }
@@ -149,7 +145,10 @@ fn format_digest(guild_id: &str, events: &[AlertEvent]) -> String {
         events.len()
     ));
     for e in events {
-        lines.push(format!("- [bot={}] {}: {}", e.bot_id, e.tool_name, e.summary));
+        lines.push(format!(
+            "- [bot={}] {}: {}",
+            e.bot_id, e.tool_name, e.summary
+        ));
     }
     lines.join("\n")
 }

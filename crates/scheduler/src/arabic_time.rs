@@ -61,7 +61,8 @@ pub fn parse_arabic_time(
     }
 
     // 3. "بعد <N> أيام" / "بعد <N> ايام" / "بعد <N> يوم"
-    if let Some(days) = extract_number_between(&cleaned, "بعد", &["أيام", "ايام", "يوم"]) {
+    if let Some(days) = extract_number_between(&cleaned, "بعد", &["أيام", "ايام", "يوم"])
+    {
         let target_date = local_now
             .date()
             .checked_add(days.days())
@@ -80,7 +81,8 @@ pub fn parse_arabic_time(
 
     // 4. "بكرة الصبح الساعة <H>" (tomorrow morning at hour H, default 09:00)
     if cleaned.contains("بكرة") || cleaned.contains("بكره") || cleaned.contains("غدا") {
-        let hour = extract_hour(&cleaned).unwrap_or(if cleaned.contains("الصبح") { 8 } else { 9 });
+        let hour =
+            extract_hour(&cleaned).unwrap_or(if cleaned.contains("الصبح") { 8 } else { 9 });
         let tomorrow = local_now
             .date()
             .tomorrow()
@@ -100,7 +102,11 @@ pub fn parse_arabic_time(
 
     // 5. "كل جمعة العصر" -> next Friday 16:00 local time with weekly RRULE
     if cleaned.contains("كل جمعة") || cleaned.contains("كل جمعه") {
-        let hour = extract_hour(&cleaned).unwrap_or(if cleaned.contains("العصر") { 16 } else { 9 });
+        let hour = extract_hour(&cleaned).unwrap_or(if cleaned.contains("العصر") {
+            16
+        } else {
+            9
+        });
         let target_date = next_weekday_on_or_after(local_now.date(), Weekday::Friday);
         let time = Time::constant(hour, 0, 0, 0);
         let mut due_zoned = target_date
@@ -168,7 +174,10 @@ fn extract_number_between(text: &str, start_kw: &str, end_kws: &[&str]) -> Optio
 }
 
 fn extract_hour(text: &str) -> Option<i8> {
-    let after = text.split("الساعة").nth(1).or_else(|| text.split("الساعه").nth(1))?;
+    let after = text
+        .split("الساعة")
+        .nth(1)
+        .or_else(|| text.split("الساعه").nth(1))?;
     let num_token = after
         .split_whitespace()
         .find(|tok| tok.bytes().all(|b| b.is_ascii_digit()))?;

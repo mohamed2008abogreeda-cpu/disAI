@@ -221,7 +221,10 @@ impl ReminderService {
             let late_by_secs = (now_sec - r.due_at_unix).max(0);
             let content = if late_by_secs >= 60 {
                 let mins = late_by_secs / 60;
-                format!("تذكير (متأخر بـ {mins} دقيقة / late by {mins}m): {}", r.message)
+                format!(
+                    "تذكير (متأخر بـ {mins} دقيقة / late by {mins}m): {}",
+                    r.message
+                )
             } else {
                 format!("تذكير: {}", r.message)
             };

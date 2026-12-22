@@ -25,7 +25,7 @@ pub use ssrf::{
     RawHttpFetcher, SsrfError, SsrfGuard,
 };
 
-use arabic_text::normalize_for_match;
+use arabic_text::normalize_for_matching;
 use async_trait::async_trait;
 use core_types::ServiceDescriptor;
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,7 @@ impl ToolRegistry {
         ctx: &ToolCallContext,
         relevance_query: Option<&str>,
     ) -> Vec<ToolDescriptor> {
-        let norm_query = relevance_query.map(normalize_for_match);
+        let norm_query = relevance_query.map(normalize_for_matching);
         let mut out = Vec::new();
         for tool in self.tools.values() {
             let d = tool.descriptor();
@@ -206,7 +206,7 @@ impl ToolRegistry {
             if let Some(ref q) = norm_query {
                 if !q.is_empty() && !d.keywords.is_empty() {
                     let matches = d.keywords.iter().any(|kw| {
-                        let nkw = normalize_for_match(kw);
+                        let nkw = normalize_for_matching(kw);
                         !nkw.is_empty() && q.contains(&nkw)
                     });
                     if !matches {
@@ -291,7 +291,14 @@ impl ToolRegistry {
         self.check_and_increment_rate(&ctx.bot_id, ctx.now_unix)?;
         match tool.run(ctx, args).await {
             Ok(val) => {
-                self.push_log(ctx, tool_name, "executed", None, initiative, caused_by_label)?;
+                self.push_log(
+                    ctx,
+                    tool_name,
+                    "executed",
+                    None,
+                    initiative,
+                    caused_by_label,
+                )?;
                 Ok(ToolRunOutcome::Executed(val))
             }
             Err(err) => {

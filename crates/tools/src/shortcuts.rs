@@ -1,7 +1,7 @@
 //! Per-bot phrase shortcuts with Arabic normalization and safe import defaults (PRD 7.6).
 
 use crate::policy::ToolRisk;
-use arabic_text::normalize_for_match;
+use arabic_text::normalize_for_matching;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -72,7 +72,7 @@ impl ShortcutStore {
     /// Extracts optional `<@USER>` / `<#CHANNEL>` placeholders when present.
     #[must_use]
     pub fn match_message(&self, bot_id: &str, message: &str) -> Option<ShortcutMatch> {
-        let norm_msg = normalize_for_match(message);
+        let norm_msg = normalize_for_matching(message);
         let mentioned_user = extract_mention(message, "<@", ">");
         let mentioned_channel = extract_mention(message, "<#", ">");
 
@@ -80,7 +80,7 @@ impl ShortcutStore {
             if sc.bot_id != bot_id || !sc.enabled {
                 continue;
             }
-            let norm_pat = normalize_for_match(&sc.pattern);
+            let norm_pat = normalize_for_matching(&sc.pattern);
             if norm_pat.is_empty() {
                 continue;
             }

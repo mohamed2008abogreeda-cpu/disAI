@@ -146,7 +146,10 @@ impl InMemorySearchFake {
     }
 
     pub fn set_failure(&self, err: Option<SearchError>) -> Result<(), SearchError> {
-        let mut guard = self.fail_with.lock().map_err(|_| SearchError::LockPoisoned)?;
+        let mut guard = self
+            .fail_with
+            .lock()
+            .map_err(|_| SearchError::LockPoisoned)?;
         *guard = err;
         Ok(())
     }

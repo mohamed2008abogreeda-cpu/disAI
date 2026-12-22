@@ -49,18 +49,12 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedUrl, SsrfError> {
     if scheme != "http" && scheme != "https" {
         return Err(SsrfError::BlockedScheme(scheme));
     }
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .trim();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
     if authority.is_empty() {
         return Err(SsrfError::InvalidUrl("missing host".to_owned()));
     }
     // Strip optional userinfo (`user:pass@host`) — disallowing `@` confusion.
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, hp)| hp);
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
 
     let (host, port) = if let Some(after_bracket) = host_port.strip_prefix('[') {
         let Some((ipv6_str, tail)) = after_bracket.split_once(']') else {
