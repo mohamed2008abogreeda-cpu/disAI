@@ -9,8 +9,10 @@ pub mod policy;
 pub mod search;
 pub mod shortcuts;
 pub mod ssrf;
+pub mod youtube;
 
 pub use alerts::{AlertDeliveryPort, AlertDispatcher, AlertEvent, DeliveredAlert};
+pub use youtube::{analyze_youtube, validate_youtube_url, YouTubeError, YouTubeToolConfig};
 pub use mcp::{McpServerConfig, McpToolSpec};
 pub use policy::{
     evaluate_policy, CausedBy, DiscordPermission, Initiative, PendingConfirmation, PolicyDecision,

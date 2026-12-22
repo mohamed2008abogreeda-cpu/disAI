@@ -8,6 +8,12 @@
 //!
 //! No multi-account key rotation or limit-evasion logic is permitted here.
 
+pub mod playground;
+pub use playground::{
+    PlaygroundCandidate, PlaygroundCandidateResult, PlaygroundError, PlaygroundRunRequest,
+    PlaygroundRunResponse, PlaygroundService,
+};
+
 use async_trait::async_trait;
 use core_types::{BotId, GuildId, RedactedString, ServiceDescriptor};
 use reqwest::header::RETRY_AFTER;
