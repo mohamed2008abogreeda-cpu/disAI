@@ -10,7 +10,7 @@ use memory::{ArchiveStore, BackupCipher, ExtractTurnInput, InMemoryDriveFake, Me
 use serde_json::{json, Value};
 use settings::SettingsRegistry;
 use std::sync::Arc;
-use storage::{SecretCipher, SqliteStorage};
+use storage::{SecretCipher, SqliteStorage, StoragePort};
 use tower::ServiceExt;
 
 async fn send_json(
@@ -179,8 +179,7 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     assert_eq!(st, StatusCode::FORBIDDEN);
 
     // Grant logs.conversations -> reviewer can view & approve.
-    let rev_acct_id = auth
-        .storage()
+    let rev_acct_id = storage
         .get_account_by_username("reviewer")
         .await
         .unwrap()
