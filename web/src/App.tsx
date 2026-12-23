@@ -482,6 +482,9 @@ export function App() {
   async function refreshMe() {
     try {
       const next = await apiRequest<MeResponse>("/api/v1/auth/me");
+      if (next.csrf_token) {
+        setCsrfToken(next.csrf_token);
+      }
       setMe(next);
       if (next.totp_enrollment_required) {
         setPage("security");

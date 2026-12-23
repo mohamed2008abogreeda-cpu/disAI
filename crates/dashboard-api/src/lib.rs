@@ -592,6 +592,7 @@ async fn me_handler(
     Ok(Json(json!({
         "account": auth_perms::AccountSummary::from(&ctx.account),
         "session": auth_perms::SessionSummary::from(&ctx.session),
+        "csrf_token": ctx.session.csrf_token,
         "totp_enrollment_required": false,
         "grants": grants,
     })))

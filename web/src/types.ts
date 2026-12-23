@@ -39,6 +39,7 @@ export interface PermissionGrant {
 export interface MeResponse {
   account: AccountSummary;
   session: SessionSummary;
+  csrf_token?: string;
   totp_enrollment_required: boolean;
   grants: PermissionGrant[];
 }
