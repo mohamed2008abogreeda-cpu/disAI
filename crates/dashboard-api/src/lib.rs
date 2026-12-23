@@ -462,6 +462,21 @@ fn extract_token(headers: &HeaderMap) -> Option<(String, bool)> {
     None
 }
 
+fn should_set_secure_cookie(secure_cookies: bool, headers: &HeaderMap) -> bool {
+    if !secure_cookies {
+        return false;
+    }
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|proto| {
+            proto
+                .split(',')
+                .next()
+                .is_some_and(|first| first.trim().eq_ignore_ascii_case("https"))
+        })
+}
+
 fn session_cookie_header(token: &str, secure: bool, max_age_secs: i64) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
@@ -525,7 +540,8 @@ async fn login_handler(
         )
         .await?;
 
-    let cookie = session_cookie_header(&res.session_token, state.secure_cookies, 24 * 3600);
+    let secure = should_set_secure_cookie(state.secure_cookies, &headers);
+    let cookie = session_cookie_header(&res.session_token, secure, 24 * 3600);
     let mut response = (
         StatusCode::OK,
         Json(json!({
@@ -549,7 +565,8 @@ async fn logout_handler(
 ) -> Result<Response, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::POST, true).await?;
     let _ = state.auth.logout(&ctx.account.id, &ctx.session.id).await?;
-    let clear = session_cookie_header("", state.secure_cookies, 0);
+    let secure = should_set_secure_cookie(state.secure_cookies, &headers);
+    let clear = session_cookie_header("", secure, 0);
     let mut response = (StatusCode::OK, Json(json!({ "logged_out": true }))).into_response();
     if let Ok(hdr) = HeaderValue::from_str(&clear) {
         response.headers_mut().insert(SET_COOKIE, hdr);
