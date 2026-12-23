@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 arabic-text = { workspace = true }
+async-trait = { workspace = true }
 auth-perms = { workspace = true }
 axum = { workspace = true }
 clap = { workspace = true }

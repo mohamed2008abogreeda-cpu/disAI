@@ -7,6 +7,7 @@
 
 use anyhow::{bail, Context};
 use arabic_text::keyword_matches;
+use async_trait::async_trait;
 use auth_perms::{AuthConfig, AuthPermsService};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -19,33 +20,31 @@ use core_types::{
 };
 use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController, RegisterBotInput};
 use discord_adapter::{
-    handle_message_deleted, run_gateway_loop, BotSupervisor, DiscordPort, DiscordRestClient,
-    InMemoryDiscordFake, InboundEvent, LiveDiscordConfig, LiveInboundEnvelope,
+    handle_message_deleted, run_gateway_loop, BotSupervisor, DiscordError, DiscordPort,
+    DiscordRestClient, InboundEvent, LiveDiscordConfig, LiveInboundEnvelope, OutboundMessage,
     DEFAULT_API_BASE_URL,
 };
-use llm_router::{
-    ChainTarget, ChatMessage, ChatRole, LlmRequest, LlmRouter, ModelSlot, OpenAiCompatProvider,
-    ProviderQuota, RequestPriority,
-};
-use logs_audit::{LogsAuditService, NewConversationEntry, NewErrorEntry};
+use llm_router::{ChainTarget, Clock, LlmRouter, ModelSlot, OpenAiCompatProvider, ProviderQuota};
+use logs_audit::{LogsAuditService, NewErrorEntry};
 use memory::{
     ArchiveStore, BackupCipher, GoogleDriveArchiveStore, InMemoryDriveFake, MemoryService,
     BACKUP_KEY_ENV,
 };
+use orchestrator::{TriggerFilter, TurnEngine};
 use persona::{PersonaConfig, PersonaRegistry, ToneProfile};
 use serde::Serialize;
 use service_api::{
     HealthBackend, InProcessServiceClient, InProcessSettingsClient, ServiceClient, SettingsClient,
 };
 use settings::{SettingValue, SettingsRegistry, SettingsService};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use storage::{SecretCipher, SqliteStorage, StoragePort, MASTER_KEY_ENV};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 /// CLI and environment configuration for the `fleet` all-in-one binary.
 #[derive(Debug, Parser)]
@@ -89,6 +88,72 @@ struct AppState {
     api: ApiState,
     logs: Arc<LogsAuditService>,
     llm_router: LlmRouter,
+    live_discord: LiveDiscordPort,
+}
+
+#[derive(Clone, Default)]
+struct LiveDiscordPort {
+    clients: Arc<RwLock<HashMap<BotId, DiscordRestClient>>>,
+}
+
+impl LiveDiscordPort {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn register_client(&self, bot_id: BotId, client: DiscordRestClient) {
+        if let Ok(mut guard) = self.clients.write() {
+            guard.insert(bot_id, client);
+        }
+    }
+
+    async fn send_typing(&self, bot_id: &BotId, channel_id: &str) {
+        let client = self
+            .clients
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(bot_id).cloned());
+        if let Some(rest) = client {
+            rest.send_typing(channel_id).await;
+        }
+    }
+}
+
+#[async_trait]
+impl DiscordPort for LiveDiscordPort {
+    async fn send_message(&self, msg: OutboundMessage) -> Result<(), DiscordError> {
+        let client = self
+            .clients
+            .read()
+            .map_err(|_| DiscordError::LockPoisoned)?
+            .get(&msg.bot_id)
+            .cloned()
+            .ok_or_else(|| DiscordError::BotNotFound(msg.bot_id.to_string()))?;
+        client
+            .send_message(
+                &msg.channel_id,
+                &msg.content,
+                msg.reply_to_message_id.as_deref(),
+            )
+            .await
+            .map_err(|err| DiscordError::Tombstone(format!("discord REST send failed: {err}")))
+    }
+
+    async fn next_event(&self, _bot_id: &BotId) -> Result<Option<InboundEvent>, DiscordError> {
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_unix(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
 }
 
 #[derive(Clone)]
@@ -96,7 +161,27 @@ struct LiveBotSpec {
     config: LiveDiscordConfig,
     system_prompt: String,
     trigger_words: Vec<String>,
+    raw_token: String,
     rest: DiscordRestClient,
+}
+
+fn collect_secrets_to_redact(specs: &[LiveBotSpec]) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for var in ["GROQ_API_KEY", "FALLBACK_LLM_API_KEY"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                secrets.push(trimmed.to_owned());
+            }
+        }
+    }
+    for spec in specs {
+        let trimmed = spec.raw_token.trim();
+        if !trimmed.is_empty() {
+            secrets.push(trimmed.to_owned());
+        }
+    }
+    secrets
 }
 
 fn default_trigger_words_for_bot(name: &str) -> Vec<String> {
@@ -120,12 +205,6 @@ fn default_trigger_words_for_bot(name: &str) -> Vec<String> {
         }
     }
     words
-}
-
-fn matches_trigger_word(content: &str, trigger_words: &[String]) -> bool {
-    trigger_words
-        .iter()
-        .any(|kw| !kw.trim().is_empty() && keyword_matches(content, kw))
 }
 
 fn configure_live_llm_router() -> anyhow::Result<LlmRouter> {
@@ -242,6 +321,7 @@ fn load_live_bots_from_env() -> anyhow::Result<Vec<LiveBotSpec>> {
             config,
             system_prompt: prompt,
             trigger_words,
+            raw_token: token.to_owned(),
             rest,
         });
     }
@@ -250,9 +330,9 @@ fn load_live_bots_from_env() -> anyhow::Result<Vec<LiveBotSpec>> {
 
 fn spawn_live_discord_runtime(
     specs: Vec<LiveBotSpec>,
-    llm_router: LlmRouter,
+    live_discord: LiveDiscordPort,
+    turn_engine: Arc<TurnEngine>,
     logs: Arc<LogsAuditService>,
-    memory: Arc<MemoryService>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     if specs.is_empty() {
@@ -260,16 +340,15 @@ fn spawn_live_discord_runtime(
     }
 
     let (events_tx, mut events_rx) = mpsc::channel::<LiveInboundEnvelope>(256);
-    let mut rest_map: HashMap<BotId, LiveBotSpec> = HashMap::new();
     let mut handles = Vec::new();
 
     for spec in specs {
         let bot_id = spec.config.bot_id.clone();
         let name = spec.config.display_name.clone();
-        let cfg = spec.config.clone();
+        live_discord.register_client(bot_id.clone(), spec.rest);
+        let cfg = spec.config;
         let tx = events_tx.clone();
         let stop = shutdown_rx.clone();
-        rest_map.insert(bot_id.clone(), spec);
         info!(bot = %bot_id, name = %name, "spawning live Discord gateway worker");
         handles.push(tokio::spawn(async move {
             run_gateway_loop(cfg, tx, stop).await;
@@ -279,7 +358,6 @@ fn spawn_live_discord_runtime(
 
     let mut stop_dispatch = shutdown_rx;
     let dispatch_handle = tokio::spawn(async move {
-        let mut histories: HashMap<(BotId, String), VecDeque<ChatMessage>> = HashMap::new();
         loop {
             tokio::select! {
                 _ = stop_dispatch.changed() => {
@@ -297,208 +375,48 @@ fn spawn_live_discord_runtime(
                                 warn!(error = %err, "failed to record message-delete tombstone");
                             }
                         }
-                        InboundEvent::Message(msg) => {
+                        InboundEvent::Message(mut msg) => {
                             if msg.author_is_bot {
                                 continue;
                             }
-                            let Some(spec) = rest_map.get(&env.bot_id) else {
-                                continue;
-                            };
-                            let triggered = msg.is_dm
-                                || msg.mentions_bot
-                                || msg.is_reply_to_bot
-                                || matches_trigger_word(&msg.content, &spec.trigger_words);
-                            if !triggered {
-                                continue;
-                            }
-                            let cleaned = if env.bot_user_id.is_empty() {
-                                msg.content.trim().to_owned()
-                            } else {
-                                msg.content
+                            if !env.bot_user_id.is_empty() {
+                                msg.content = msg
+                                    .content
                                     .replace(&format!("<@{}>", env.bot_user_id), "")
                                     .replace(&format!("<@!{}>", env.bot_user_id), "")
                                     .trim()
-                                    .to_owned()
-                            };
-                            if cleaned.is_empty() {
+                                    .to_owned();
+                            }
+                            if msg.content.trim().is_empty() {
                                 continue;
                             }
-
-                            if let Err(err) = logs
-                                .record_conversation_entry(
-                                    NewConversationEntry {
-                                        bot_id: env.bot_id.as_str().to_owned(),
-                                        source_guild_id: msg.guild_id.as_str().to_owned(),
-                                        channel_id: msg.channel_id.clone(),
-                                        message_id: msg.message_id.clone(),
-                                        source_user_id: msg.author_id.as_str().to_owned(),
-                                        direction: "in".to_owned(),
-                                        content: cleaned.clone(),
-                                        is_dm: msg.is_dm,
-                                        created_at_unix: None,
-                                    },
-                                    &[],
-                                )
-                                .await
-                            {
-                                warn!(error = %err, "failed to record inbound conversation log");
+                            if msg.is_dm || msg.mentions_bot || msg.is_reply_to_bot {
+                                live_discord.send_typing(&env.bot_id, &msg.channel_id).await;
                             }
-
-                            let mut system_content = spec.system_prompt.clone();
-                            match memory
-                                .build_prompt_context(
-                                    env.bot_id.as_str(),
-                                    msg.guild_id.as_str(),
-                                    msg.author_id.as_str(),
-                                    &cleaned,
-                                )
-                                .await
-                            {
-                                Ok(ctx) => {
-                                    if let Some(profile_snippet) = ctx.speaker_profile_snippet {
-                                        system_content.push_str("\n\n[Speaker Profile]\n");
-                                        system_content.push_str(&profile_snippet);
-                                    }
-                                    if !ctx.relevant_memories.is_empty() {
-                                        system_content.push_str("\n\n[Relevant Memories]\n");
-                                        for mem in &ctx.relevant_memories {
-                                            system_content.push_str("- ");
-                                            system_content.push_str(mem);
-                                            system_content.push('\n');
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    warn!(
-                                        bot = %env.bot_id,
-                                        error = %err,
-                                        "failed to build memory prompt context"
-                                    );
-                                }
-                            }
-
-                            spec.rest.send_typing(&msg.channel_id).await;
-                            let hist_key = (env.bot_id.clone(), msg.channel_id.clone());
-                            let history = histories.entry(hist_key).or_default();
-                            let mut messages = Vec::with_capacity(history.len() + 2);
-                            messages.push(ChatMessage {
-                                role: ChatRole::System,
-                                content: system_content,
-                            });
-                            messages.extend(history.iter().cloned());
-                            messages.push(ChatMessage {
-                                role: ChatRole::User,
-                                content: cleaned.clone(),
-                            });
-
-                            let req = LlmRequest {
-                                bot_id: env.bot_id.clone(),
-                                guild_id: (!msg.is_dm).then_some(msg.guild_id.clone()),
-                                slot: ModelSlot::Chat,
-                                priority: RequestPriority::Interactive,
-                                messages,
-                                max_tokens: 700,
-                                temperature: 0.7,
-                                estimated_prompt_tokens: (cleaned.len() / 3).max(64) as u64,
-                            };
-
-                            match llm_router.route(&req).await {
-                                Ok(resp) => {
-                                    let reply = resp.content.trim().to_owned();
-                                    if !reply.is_empty() {
-                                        if let Err(err) = spec
-                                            .rest
-                                            .send_message(
-                                                &msg.channel_id,
-                                                &reply,
-                                                Some(&msg.message_id),
-                                            )
-                                            .await
-                                        {
-                                            error!(
-                                                bot = %env.bot_id,
-                                                channel = %msg.channel_id,
-                                                error = %err,
-                                                "failed to send Discord reply"
-                                            );
-                                            let _ = logs
-                                                .record_error(
-                                                    NewErrorEntry {
-                                                        service: "discord-adapter".to_owned(),
-                                                        error_code: "send_failed".to_owned(),
-                                                        message: err.to_string(),
-                                                        detail_json: "{}".to_owned(),
-                                                        source_guild_id: Some(
-                                                            msg.guild_id.as_str().to_owned(),
-                                                        ),
-                                                        source_user_id: Some(
-                                                            msg.author_id.as_str().to_owned(),
-                                                        ),
-                                                    },
-                                                    &[],
-                                                )
-                                                .await;
-                                        } else {
-                                            let _ = logs
-                                                .record_conversation_entry(
-                                                    NewConversationEntry {
-                                                        bot_id: env.bot_id.as_str().to_owned(),
-                                                        source_guild_id: msg
-                                                            .guild_id
-                                                            .as_str()
-                                                            .to_owned(),
-                                                        channel_id: msg.channel_id.clone(),
-                                                        message_id: format!(
-                                                            "reply-{}",
-                                                            msg.message_id
-                                                        ),
-                                                        source_user_id: env.bot_user_id.clone(),
-                                                        direction: "out".to_owned(),
-                                                        content: reply.clone(),
-                                                        is_dm: msg.is_dm,
-                                                        created_at_unix: None,
-                                                    },
-                                                    &[],
-                                                )
-                                                .await;
-                                            history.push_back(ChatMessage {
-                                                role: ChatRole::User,
-                                                content: cleaned,
-                                            });
-                                            history.push_back(ChatMessage {
-                                                role: ChatRole::Assistant,
-                                                content: reply,
-                                            });
-                                            while history.len() > 16 {
-                                                history.pop_front();
-                                            }
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    warn!(
-                                        bot = %env.bot_id,
-                                        error = %err,
-                                        "LLM routing failed for Discord message"
-                                    );
-                                    let _ = logs
-                                        .record_error(
-                                            NewErrorEntry {
-                                                service: "llm-router".to_owned(),
-                                                error_code: "route_failed".to_owned(),
-                                                message: err.to_string(),
-                                                detail_json: "{}".to_owned(),
-                                                source_guild_id: Some(
-                                                    msg.guild_id.as_str().to_owned(),
-                                                ),
-                                                source_user_id: Some(
-                                                    msg.author_id.as_str().to_owned(),
-                                                ),
-                                            },
-                                            &[],
-                                        )
-                                        .await;
-                                }
+                            if let Err(err) = turn_engine.handle_message(&env.bot_id, &msg).await {
+                                warn!(
+                                    bot = %env.bot_id,
+                                    channel = %msg.channel_id,
+                                    error = %err,
+                                    "TurnEngine failed handling Discord message"
+                                );
+                                let _ = logs
+                                    .record_error(
+                                        NewErrorEntry {
+                                            service: "orchestrator".to_owned(),
+                                            error_code: "turn_failed".to_owned(),
+                                            message: err.to_string(),
+                                            detail_json: "{}".to_owned(),
+                                            source_guild_id: Some(
+                                                msg.guild_id.as_str().to_owned(),
+                                            ),
+                                            source_user_id: Some(
+                                                msg.author_id.as_str().to_owned(),
+                                            ),
+                                        },
+                                        &[],
+                                    )
+                                    .await;
                             }
                         }
                     }
@@ -636,15 +554,19 @@ async fn init_state(
         archive_store,
         backup_cipher,
     ));
-    let discord_port: Arc<dyn DiscordPort> = Arc::new(InMemoryDiscordFake::new());
+    let live_discord = LiveDiscordPort::new();
+    let discord_port: Arc<dyn DiscordPort> = Arc::new(live_discord.clone());
     let llm_router = configure_live_llm_router()?;
-    let bots_ctrl = Arc::new(BotFleetController::new(
-        BotSupervisor::new(),
-        PersonaRegistry::new(),
-        llm_router.clone(),
-        discord_port,
-        Arc::clone(&logs_backend),
-    ));
+    let bots_ctrl = Arc::new(
+        BotFleetController::new(
+            BotSupervisor::new(),
+            PersonaRegistry::new(),
+            llm_router.clone(),
+            discord_port,
+            Arc::clone(&logs_backend),
+        )
+        .with_storage(Arc::clone(&storage)),
+    );
 
     let services: Vec<Arc<dyn ServiceClient>> = vec![
         Arc::new(InProcessServiceClient::new(settings_backend)),
@@ -701,6 +623,7 @@ async fn init_state(
         api,
         logs: logs_backend,
         llm_router,
+        live_discord,
     })
 }
 
@@ -849,6 +772,14 @@ async fn main() -> anyhow::Result<()> {
     let retention_task =
         Arc::clone(&state.logs).spawn_retention_job(Duration::from_secs(3600), shutdown_rx.clone());
     let live_bots = load_live_bots_from_env()?;
+    let secrets_to_redact = collect_secrets_to_redact(&live_bots);
+    if let Err(err) = state
+        .api
+        .bots
+        .set_secrets_to_redact(secrets_to_redact.clone())
+    {
+        warn!(error = %err, "failed to configure secret redaction on dashboard controller");
+    }
     for spec in &live_bots {
         let bot_id_str = spec.config.bot_id.as_str().to_owned();
         let display_name = spec.config.display_name.clone();
@@ -886,11 +817,23 @@ async fn main() -> anyhow::Result<()> {
             warn!(bot = %bot_id_str, error = %err, "failed to register live bot in dashboard controller");
         }
     }
+    let turn_engine = Arc::new(
+        TurnEngine::new(
+            TriggerFilter::new(Arc::new(SystemClock)),
+            state.api.bots.personas(),
+            state.llm_router.clone(),
+            Arc::new(state.live_discord.clone()),
+            Arc::clone(&state.logs),
+            Arc::clone(&state.api.settings),
+        )
+        .with_memory(Arc::clone(&state.api.memory))
+        .with_secrets_to_redact(secrets_to_redact),
+    );
     let live_handles = spawn_live_discord_runtime(
         live_bots,
-        state.llm_router.clone(),
+        state.live_discord.clone(),
+        turn_engine,
         Arc::clone(&state.logs),
-        Arc::clone(&state.api.memory),
         shutdown_rx,
     );
 

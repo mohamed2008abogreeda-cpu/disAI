@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use storage::{PersonaVersionRecord, StoragePort};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -83,6 +84,7 @@ pub struct BotFleetController {
     logs: Arc<LogsAuditService>,
     display_names: Arc<RwLock<HashMap<BotId, String>>>,
     secrets_to_redact: Arc<RwLock<Vec<String>>>,
+    storage: Option<Arc<dyn StoragePort>>,
 }
 
 const ALL_SLOTS: [ModelSlot; 7] = [
@@ -113,7 +115,76 @@ impl BotFleetController {
             logs,
             display_names: Arc::new(RwLock::new(HashMap::new())),
             secrets_to_redact: Arc::new(RwLock::new(Vec::new())),
+            storage: None,
         }
+    }
+
+    /// Attaches persistent storage so persona versions survive process restarts.
+    #[must_use]
+    pub fn with_storage(mut self, storage: Arc<dyn StoragePort>) -> Self {
+        self.storage = Some(storage);
+        self
+    }
+
+    /// Returns a handle to the shared [`PersonaRegistry`] (used by the live `TurnEngine`).
+    #[must_use]
+    pub fn personas(&self) -> PersonaRegistry {
+        self.personas.clone()
+    }
+
+    async fn persist_persona_version(&self, bot_id: &BotId, ver: &PersonaVersion) {
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        let Ok(config_json) = serde_json::to_string(&ver.config) else {
+            return;
+        };
+        let record = PersonaVersionRecord {
+            bot_id: bot_id.as_str().to_owned(),
+            version: i64::try_from(ver.version).unwrap_or(i64::MAX),
+            updated_by: ver.updated_by.clone(),
+            config_json,
+            created_at_unix: Timestamp::now().as_second(),
+        };
+        let _ = storage.save_persona_version(&record).await;
+    }
+
+    async fn load_persisted_persona_or_bind(
+        &self,
+        bot_id: &BotId,
+        default_config: PersonaConfig,
+        actor_id: &str,
+    ) -> Result<PersonaVersion, FleetCtrlError> {
+        if let Some(storage) = &self.storage {
+            if let Ok(records) = storage.list_persona_versions(bot_id.as_str()).await {
+                let mut hydrated: Option<PersonaVersion> = None;
+                for rec in records {
+                    let Ok(cfg) = serde_json::from_str::<PersonaConfig>(&rec.config_json) else {
+                        continue;
+                    };
+                    if hydrated.is_none() {
+                        hydrated = self
+                            .personas
+                            .bind_persona(bot_id.clone(), cfg, rec.updated_by)
+                            .ok();
+                    } else {
+                        hydrated = self
+                            .personas
+                            .update_persona(bot_id, cfg, rec.updated_by)
+                            .ok()
+                            .or(hydrated);
+                    }
+                }
+                if let Some(ver) = hydrated {
+                    return Ok(ver);
+                }
+            }
+        }
+        let ver = self
+            .personas
+            .bind_persona(bot_id.clone(), default_config, actor_id)?;
+        self.persist_persona_version(bot_id, &ver).await;
+        Ok(ver)
     }
 
     /// Configures secrets that must be redacted from `send-as-bot` messages and logs (I-5).
@@ -155,8 +226,8 @@ impl BotFleetController {
         }
 
         let ver = self
-            .personas
-            .bind_persona(bot_id.clone(), input.persona, actor_id)?;
+            .load_persisted_persona_or_bind(&bot_id, input.persona, actor_id)
+            .await?;
         {
             let mut guard = self
                 .display_names
@@ -324,6 +395,7 @@ impl BotFleetController {
     ) -> Result<PersonaVersion, FleetCtrlError> {
         self.ensure_registered(bot_id)?;
         let ver = self.personas.update_persona(bot_id, config, actor_id)?;
+        self.persist_persona_version(bot_id, &ver).await;
         self.logs
             .append_audit(
                 actor_id,
@@ -373,6 +445,7 @@ impl BotFleetController {
         let restored = self
             .personas
             .restore_version(bot_id, target_version, actor_id)?;
+        self.persist_persona_version(bot_id, &restored).await;
         self.logs
             .append_audit(
                 actor_id,

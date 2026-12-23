@@ -11,9 +11,9 @@ use crate::{
     scope_from_parts, scope_to_parts, AccountRecord, AuditEventRecord, AuditQuery,
     BackupPurgeQueueRecord, BackupRunRecord, ConversationLogRecord, ErrorLogRecord, EventLogRecord,
     GuildMemoryPolicyRecord, GuildRetentionRecord, InviteRecord, MemoryEntryRecord,
-    PasswordResetRecord, PermissionGrantRecord, ProfileCardRecord, SecretMetadata, SecretRecord,
-    SessionRecord, SettingHistoryRecord, SettingValueRecord, StorageError, StoragePort,
-    TombstoneRecord, UsageCounterRecord,
+    PasswordResetRecord, PermissionGrantRecord, PersonaVersionRecord, ProfileCardRecord,
+    SecretMetadata, SecretRecord, SessionRecord, SettingHistoryRecord, SettingValueRecord,
+    StorageError, StoragePort, TombstoneRecord, UsageCounterRecord,
 };
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -21,6 +21,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0002_phase4_memory_profiles",
         include_str!("../migrations/0002_phase4_memory_profiles.sql"),
+    ),
+    (
+        "0003_persona_persistence",
+        include_str!("../migrations/0003_persona_persistence.sql"),
     ),
 ];
 
@@ -1716,6 +1720,51 @@ impl StoragePort for SqliteStorage {
                 item_count: r.try_get("item_count").map_err(map_sqlx_err)?,
                 purged_users_json: r.try_get("purged_users_json").map_err(map_sqlx_err)?,
                 error_message: r.try_get("error_message").map_err(map_sqlx_err)?,
+                created_at_unix: r.try_get("created_at_unix").map_err(map_sqlx_err)?,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn save_persona_version(
+        &self,
+        record: &PersonaVersionRecord,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO persona_version \
+             (bot_id, version, updated_by, config_json, created_at_unix) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .bind(&record.bot_id)
+        .bind(record.version)
+        .bind(&record.updated_by)
+        .bind(&record.config_json)
+        .bind(record.created_at_unix)
+        .execute(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        Ok(())
+    }
+
+    async fn list_persona_versions(
+        &self,
+        bot_id: &str,
+    ) -> Result<Vec<PersonaVersionRecord>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT bot_id, version, updated_by, config_json, created_at_unix \
+             FROM persona_version WHERE bot_id = ?1 ORDER BY version ASC",
+        )
+        .bind(bot_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(PersonaVersionRecord {
+                bot_id: r.try_get("bot_id").map_err(map_sqlx_err)?,
+                version: r.try_get("version").map_err(map_sqlx_err)?,
+                updated_by: r.try_get("updated_by").map_err(map_sqlx_err)?,
+                config_json: r.try_get("config_json").map_err(map_sqlx_err)?,
                 created_at_unix: r.try_get("created_at_unix").map_err(map_sqlx_err)?,
             });
         }

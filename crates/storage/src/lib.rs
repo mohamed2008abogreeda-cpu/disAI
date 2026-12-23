@@ -584,6 +584,23 @@ pub trait StoragePort: Send + Sync {
     ) -> Result<u64, StorageError>;
     async fn insert_backup_run(&self, run: &BackupRunRecord) -> Result<(), StorageError>;
     async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError>;
+
+    async fn save_persona_version(&self, record: &PersonaVersionRecord)
+        -> Result<(), StorageError>;
+    async fn list_persona_versions(
+        &self,
+        bot_id: &str,
+    ) -> Result<Vec<PersonaVersionRecord>, StorageError>;
+}
+
+/// Persisted versioned snapshot of a bot's fixed persona configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaVersionRecord {
+    pub bot_id: String,
+    pub version: i64,
+    pub updated_by: String,
+    pub config_json: String,
+    pub created_at_unix: i64,
 }
 
 /// Converts a [`Scope`] into `(scope_type, scope_id)` strings for persistence.
