@@ -1058,3 +1058,51 @@ td {
     }
   }
 }
+
+/* Research-backed RTL Arabic typography, tabular metrics, and elevation polish */
+html[lang="ar"] body {
+  line-height: 1.65;
+  letter-spacing: 0;
+}
+
+.kpi-value,
+.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-theme="dark"] .card,
+:root[data-theme="dark"] .kpi-card,
+:root[data-theme="dark"] .bot-card {
+  border-top-color: var(--border-strong);
+}
+
+.btn,
+.bottom-nav-item,
+.sheet-item {
+  transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn:active,
+.bottom-nav-item:active,
+.sheet-item:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kpi-card,
+  .bot-card,
+  .card {
+    animation: surface-in 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes surface-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
