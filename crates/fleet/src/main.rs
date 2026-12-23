@@ -6,6 +6,7 @@
 //! All-in-one binary running all Bot Fleet services in one process (PRD section 5.3).
 
 use anyhow::{bail, Context};
+use arabic_text::keyword_matches;
 use auth_perms::{AuthConfig, AuthPermsService};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -26,7 +27,7 @@ use llm_router::{
     ChainTarget, ChatMessage, ChatRole, LlmRequest, LlmRouter, ModelSlot, OpenAiCompatProvider,
     ProviderQuota, RequestPriority,
 };
-use logs_audit::LogsAuditService;
+use logs_audit::{LogsAuditService, NewConversationEntry, NewErrorEntry};
 use memory::{
     ArchiveStore, BackupCipher, GoogleDriveArchiveStore, InMemoryDriveFake, MemoryService,
     BACKUP_KEY_ENV,
@@ -94,7 +95,37 @@ struct AppState {
 struct LiveBotSpec {
     config: LiveDiscordConfig,
     system_prompt: String,
+    trigger_words: Vec<String>,
     rest: DiscordRestClient,
+}
+
+fn default_trigger_words_for_bot(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let trimmed = name.trim();
+    if !trimmed.is_empty() {
+        words.push(trimmed.to_owned());
+    }
+    if keyword_matches(trimmed, "نورا") {
+        for alias in ["نورا", "nora", "فحمة"] {
+            if !words.iter().any(|w| w.eq_ignore_ascii_case(alias)) {
+                words.push(alias.to_owned());
+            }
+        }
+    } else if keyword_matches(trimmed, "ارثر") || trimmed.to_ascii_lowercase().contains("arthur")
+    {
+        for alias in ["ارثر", "آرثر", "arthur"] {
+            if !words.iter().any(|w| w.eq_ignore_ascii_case(alias)) {
+                words.push(alias.to_owned());
+            }
+        }
+    }
+    words
+}
+
+fn matches_trigger_word(content: &str, trigger_words: &[String]) -> bool {
+    trigger_words
+        .iter()
+        .any(|kw| !kw.trim().is_empty() && keyword_matches(content, kw))
 }
 
 fn configure_live_llm_router() -> anyhow::Result<LlmRouter> {
@@ -194,6 +225,14 @@ fn load_live_bots_from_env() -> anyhow::Result<Vec<LiveBotSpec>> {
                     "أنت {name}، مساعد ذكي وودود في ديسكورد. أجب بنفس لغة المستخدم وبأسلوب طبيعي ومختصر."
                 )
             });
+        let trigger_words = match std::env::var(format!("DISCORD_BOT_{idx}_TRIGGERS")) {
+            Ok(raw) if !raw.trim().is_empty() => raw
+                .split(',')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => default_trigger_words_for_bot(&name),
+        };
         let bot_id = BotId::new(format!("bot-{idx}"));
         let redacted = RedactedString::new(token.to_owned());
         let rest = DiscordRestClient::new(DEFAULT_API_BASE_URL, redacted.clone())
@@ -202,6 +241,7 @@ fn load_live_bots_from_env() -> anyhow::Result<Vec<LiveBotSpec>> {
         specs.push(LiveBotSpec {
             config,
             system_prompt: prompt,
+            trigger_words,
             rest,
         });
     }
@@ -212,6 +252,7 @@ fn spawn_live_discord_runtime(
     specs: Vec<LiveBotSpec>,
     llm_router: LlmRouter,
     logs: Arc<LogsAuditService>,
+    memory: Arc<MemoryService>,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     if specs.is_empty() {
@@ -260,12 +301,16 @@ fn spawn_live_discord_runtime(
                             if msg.author_is_bot {
                                 continue;
                             }
-                            if !msg.is_dm && !msg.mentions_bot && !msg.is_reply_to_bot {
-                                continue;
-                            }
                             let Some(spec) = rest_map.get(&env.bot_id) else {
                                 continue;
                             };
+                            let triggered = msg.is_dm
+                                || msg.mentions_bot
+                                || msg.is_reply_to_bot
+                                || matches_trigger_word(&msg.content, &spec.trigger_words);
+                            if !triggered {
+                                continue;
+                            }
                             let cleaned = if env.bot_user_id.is_empty() {
                                 msg.content.trim().to_owned()
                             } else {
@@ -279,13 +324,66 @@ fn spawn_live_discord_runtime(
                                 continue;
                             }
 
+                            if let Err(err) = logs
+                                .record_conversation_entry(
+                                    NewConversationEntry {
+                                        bot_id: env.bot_id.as_str().to_owned(),
+                                        source_guild_id: msg.guild_id.as_str().to_owned(),
+                                        channel_id: msg.channel_id.clone(),
+                                        message_id: msg.message_id.clone(),
+                                        source_user_id: msg.author_id.as_str().to_owned(),
+                                        direction: "in".to_owned(),
+                                        content: cleaned.clone(),
+                                        is_dm: msg.is_dm,
+                                        created_at_unix: None,
+                                    },
+                                    &[],
+                                )
+                                .await
+                            {
+                                warn!(error = %err, "failed to record inbound conversation log");
+                            }
+
+                            let mut system_content = spec.system_prompt.clone();
+                            match memory
+                                .build_prompt_context(
+                                    env.bot_id.as_str(),
+                                    msg.guild_id.as_str(),
+                                    msg.author_id.as_str(),
+                                    &cleaned,
+                                )
+                                .await
+                            {
+                                Ok(ctx) => {
+                                    if let Some(profile_snippet) = ctx.speaker_profile_snippet {
+                                        system_content.push_str("\n\n[Speaker Profile]\n");
+                                        system_content.push_str(&profile_snippet);
+                                    }
+                                    if !ctx.relevant_memories.is_empty() {
+                                        system_content.push_str("\n\n[Relevant Memories]\n");
+                                        for mem in &ctx.relevant_memories {
+                                            system_content.push_str("- ");
+                                            system_content.push_str(mem);
+                                            system_content.push('\n');
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        bot = %env.bot_id,
+                                        error = %err,
+                                        "failed to build memory prompt context"
+                                    );
+                                }
+                            }
+
                             spec.rest.send_typing(&msg.channel_id).await;
                             let hist_key = (env.bot_id.clone(), msg.channel_id.clone());
                             let history = histories.entry(hist_key).or_default();
                             let mut messages = Vec::with_capacity(history.len() + 2);
                             messages.push(ChatMessage {
                                 role: ChatRole::System,
-                                content: spec.system_prompt.clone(),
+                                content: system_content,
                             });
                             messages.extend(history.iter().cloned());
                             messages.push(ChatMessage {
@@ -323,7 +421,46 @@ fn spawn_live_discord_runtime(
                                                 error = %err,
                                                 "failed to send Discord reply"
                                             );
+                                            let _ = logs
+                                                .record_error(
+                                                    NewErrorEntry {
+                                                        service: "discord-adapter".to_owned(),
+                                                        error_code: "send_failed".to_owned(),
+                                                        message: err.to_string(),
+                                                        detail_json: "{}".to_owned(),
+                                                        source_guild_id: Some(
+                                                            msg.guild_id.as_str().to_owned(),
+                                                        ),
+                                                        source_user_id: Some(
+                                                            msg.author_id.as_str().to_owned(),
+                                                        ),
+                                                    },
+                                                    &[],
+                                                )
+                                                .await;
                                         } else {
+                                            let _ = logs
+                                                .record_conversation_entry(
+                                                    NewConversationEntry {
+                                                        bot_id: env.bot_id.as_str().to_owned(),
+                                                        source_guild_id: msg
+                                                            .guild_id
+                                                            .as_str()
+                                                            .to_owned(),
+                                                        channel_id: msg.channel_id.clone(),
+                                                        message_id: format!(
+                                                            "reply-{}",
+                                                            msg.message_id
+                                                        ),
+                                                        source_user_id: env.bot_user_id.clone(),
+                                                        direction: "out".to_owned(),
+                                                        content: reply.clone(),
+                                                        is_dm: msg.is_dm,
+                                                        created_at_unix: None,
+                                                    },
+                                                    &[],
+                                                )
+                                                .await;
                                             history.push_back(ChatMessage {
                                                 role: ChatRole::User,
                                                 content: cleaned,
@@ -344,6 +481,23 @@ fn spawn_live_discord_runtime(
                                         error = %err,
                                         "LLM routing failed for Discord message"
                                     );
+                                    let _ = logs
+                                        .record_error(
+                                            NewErrorEntry {
+                                                service: "llm-router".to_owned(),
+                                                error_code: "route_failed".to_owned(),
+                                                message: err.to_string(),
+                                                detail_json: "{}".to_owned(),
+                                                source_guild_id: Some(
+                                                    msg.guild_id.as_str().to_owned(),
+                                                ),
+                                                source_user_id: Some(
+                                                    msg.author_id.as_str().to_owned(),
+                                                ),
+                                            },
+                                            &[],
+                                        )
+                                        .await;
                                 }
                             }
                         }
@@ -711,7 +865,7 @@ async fn main() -> anyhow::Result<()> {
             tone_profile: ToneProfile::Neutral,
             profanity_level: 0,
             greeting_message: String::new(),
-            trigger_words: Vec::new(),
+            trigger_words: spec.trigger_words.clone(),
             lore_enabled: true,
             lore: Vec::new(),
         };
@@ -736,6 +890,7 @@ async fn main() -> anyhow::Result<()> {
         live_bots,
         state.llm_router.clone(),
         Arc::clone(&state.logs),
+        Arc::clone(&state.api.memory),
         shutdown_rx,
     );
 
