@@ -13,8 +13,10 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use clap::{Parser, Subcommand};
-use core_types::{BotId, ProfileMode, RedactedString, Scope, ServiceHealth, ServiceState};
-use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController};
+use core_types::{
+    BotId, PersonaId, ProfileMode, RedactedString, Scope, ServiceHealth, ServiceState,
+};
+use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController, RegisterBotInput};
 use discord_adapter::{
     handle_message_deleted, run_gateway_loop, BotSupervisor, DiscordPort, DiscordRestClient,
     InMemoryDiscordFake, InboundEvent, LiveDiscordConfig, LiveInboundEnvelope,
@@ -29,7 +31,7 @@ use memory::{
     ArchiveStore, BackupCipher, GoogleDriveArchiveStore, InMemoryDriveFake, MemoryService,
     BACKUP_KEY_ENV,
 };
-use persona::PersonaRegistry;
+use persona::{PersonaConfig, PersonaRegistry, ToneProfile};
 use serde::Serialize;
 use service_api::{
     HealthBackend, InProcessServiceClient, InProcessSettingsClient, ServiceClient, SettingsClient,
@@ -693,6 +695,43 @@ async fn main() -> anyhow::Result<()> {
     let retention_task =
         Arc::clone(&state.logs).spawn_retention_job(Duration::from_secs(3600), shutdown_rx.clone());
     let live_bots = load_live_bots_from_env()?;
+    for spec in &live_bots {
+        let bot_id_str = spec.config.bot_id.as_str().to_owned();
+        let display_name = spec.config.display_name.clone();
+        let persona = PersonaConfig {
+            id: PersonaId::new(format!("persona-{bot_id_str}")),
+            name: display_name.clone(),
+            description: spec.system_prompt.clone(),
+            description_enabled: true,
+            personality: String::new(),
+            personality_enabled: true,
+            speech_style: String::new(),
+            speech_style_enabled: true,
+            pinned_dialect: None,
+            tone_profile: ToneProfile::Neutral,
+            profanity_level: 0,
+            greeting_message: String::new(),
+            trigger_words: Vec::new(),
+            lore_enabled: true,
+            lore: Vec::new(),
+        };
+        if let Err(err) = state
+            .api
+            .bots
+            .register_bot(
+                RegisterBotInput {
+                    bot_id: bot_id_str.clone(),
+                    display_name: display_name.clone(),
+                    persona,
+                    auto_start: true,
+                },
+                "fleet-bootstrap",
+            )
+            .await
+        {
+            warn!(bot = %bot_id_str, error = %err, "failed to register live bot in dashboard controller");
+        }
+    }
     let live_handles = spawn_live_discord_runtime(
         live_bots,
         state.llm_router.clone(),
