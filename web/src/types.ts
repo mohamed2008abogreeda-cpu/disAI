@@ -77,6 +77,28 @@ export interface BotChainsView {
   slots: Record<string, ChainTarget[]>;
 }
 
+export interface KeyPoolEntryStatus {
+  fingerprint: string;
+  healthy: boolean;
+  cooling_until_unix: number;
+  auth_disabled: boolean;
+  total_requests: number;
+  total_successes: number;
+  total_rate_limits: number;
+  total_errors: number;
+  last_error?: string;
+}
+
+export interface KeyPoolStatus {
+  total_keys: number;
+  healthy_keys: number;
+  cooling_keys: number;
+  disabled_keys: number;
+  total_requests: number;
+  total_rate_limits: number;
+  entries: KeyPoolEntryStatus[];
+}
+
 export interface ProviderStatus {
   id: string;
   rpm_limit: number;
@@ -88,6 +110,7 @@ export interface ProviderStatus {
     tpm_used: number;
     cooldown_until_unix: number;
   };
+  key_pool?: KeyPoolStatus;
 }
 
 export interface LoreEntry {

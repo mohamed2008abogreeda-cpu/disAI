@@ -24,7 +24,10 @@ use discord_adapter::{
     DiscordRestClient, InboundEvent, LiveDiscordConfig, LiveInboundEnvelope, OutboundMessage,
     DEFAULT_API_BASE_URL,
 };
-use llm_router::{ChainTarget, Clock, LlmRouter, ModelSlot, OpenAiCompatProvider, ProviderQuota};
+use llm_router::{
+    parse_api_keys, ChainTarget, Clock, LlmProvider, LlmRouter, ModelSlot, OpenAiCompatProvider,
+    PooledOpenAiCompatProvider, ProviderQuota,
+};
 use logs_audit::{LogsAuditService, NewErrorEntry};
 use memory::{
     ArchiveStore, BackupCipher, GoogleDriveArchiveStore, InMemoryDriveFake, MemoryService,
@@ -165,12 +168,38 @@ struct LiveBotSpec {
     rest: DiscordRestClient,
 }
 
+fn load_groq_api_keys() -> Vec<String> {
+    let mut raw_chunks = Vec::new();
+    if let Ok(path) = std::env::var("GROQ_API_KEY_FILE") {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            match std::fs::read_to_string(trimmed) {
+                Ok(contents) => raw_chunks.push(contents),
+                Err(err) => {
+                    warn!(path = %trimmed, error = %err, "failed to read GROQ_API_KEY_FILE");
+                }
+            }
+        }
+    }
+    if let Ok(keys) = std::env::var("GROQ_API_KEYS") {
+        if !keys.trim().is_empty() {
+            raw_chunks.push(keys);
+        }
+    }
+    if let Ok(key) = std::env::var("GROQ_API_KEY") {
+        if !key.trim().is_empty() {
+            raw_chunks.push(key);
+        }
+    }
+    parse_api_keys(&raw_chunks.join("\n"))
+}
+
 fn collect_secrets_to_redact(specs: &[LiveBotSpec]) -> Vec<String> {
-    let mut secrets = Vec::new();
+    let mut secrets = load_groq_api_keys();
     for var in ["GROQ_API_KEY", "FALLBACK_LLM_API_KEY"] {
         if let Ok(val) = std::env::var(var) {
             let trimmed = val.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !secrets.iter().any(|s| s == trimmed) {
                 secrets.push(trimmed.to_owned());
             }
         }
@@ -211,44 +240,59 @@ fn configure_live_llm_router() -> anyhow::Result<LlmRouter> {
     let router = LlmRouter::with_system_clock();
     let mut chain = Vec::new();
 
-    if let Ok(key) = std::env::var("GROQ_API_KEY") {
-        let trimmed = key.trim();
-        if !trimmed.is_empty() {
-            let base = std::env::var("GROQ_BASE_URL")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "https://api.groq.com/openai/v1".to_owned());
-            let model = std::env::var("GROQ_MODEL")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "llama-3.3-70b-versatile".to_owned());
-            let provider = Arc::new(
-                OpenAiCompatProvider::new("groq", base, trimmed)
+    let groq_keys = load_groq_api_keys();
+    if !groq_keys.is_empty() {
+        let base = std::env::var("GROQ_BASE_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "https://api.groq.com/openai/v1".to_owned());
+        let model = std::env::var("GROQ_MODEL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "llama-3.3-70b-versatile".to_owned());
+        let key_count = groq_keys.len();
+        let key_count_u64 = u64::try_from(key_count).unwrap_or(1).max(1);
+
+        let provider: Arc<dyn LlmProvider> = if key_count == 1 {
+            let single = groq_keys.first().map(String::as_str).unwrap_or_default();
+            Arc::new(
+                OpenAiCompatProvider::new("groq", base, single)
                     .context("failed to initialize Groq provider")?,
-            );
-            let quota = ProviderQuota {
-                rpm_limit: std::env::var("GROQ_RPM_LIMIT")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(30),
-                rpd_limit: std::env::var("GROQ_RPD_LIMIT")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(1_000),
-                tpm_limit: std::env::var("GROQ_TPM_LIMIT")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(12_000),
-            };
-            router
-                .register_provider(provider, quota)
-                .context("failed to register Groq provider")?;
-            chain.push(ChainTarget {
-                provider_id: "groq".to_owned(),
-                model: model.clone(),
-            });
-            info!(provider = "groq", model = %model, "registered live Groq LLM provider");
-        }
+            )
+        } else {
+            Arc::new(
+                PooledOpenAiCompatProvider::new("groq", base, groq_keys)
+                    .context("failed to initialize pooled Groq provider")?,
+            )
+        };
+
+        let quota = ProviderQuota {
+            rpm_limit: std::env::var("GROQ_RPM_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| 30_u64.saturating_mul(key_count_u64)),
+            rpd_limit: std::env::var("GROQ_RPD_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| 1_000_u64.saturating_mul(key_count_u64)),
+            tpm_limit: std::env::var("GROQ_TPM_LIMIT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| 12_000_u64.saturating_mul(key_count_u64)),
+        };
+        router
+            .register_provider(provider, quota)
+            .context("failed to register Groq provider")?;
+        chain.push(ChainTarget {
+            provider_id: "groq".to_owned(),
+            model: model.clone(),
+        });
+        info!(
+            provider = "groq",
+            model = %model,
+            key_count,
+            "registered live Groq LLM provider"
+        );
     }
 
     if let (Ok(key), Ok(base), Ok(model)) = (

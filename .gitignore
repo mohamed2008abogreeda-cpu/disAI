@@ -9,6 +9,11 @@
 .env
 .env.*
 !.env.example
+API.txt
+*api_keys*.txt
+groq_keys.txt
+data/groq_keys.txt
+keys.txt
 /web/node_modules/
 /web/dist/
 /web/.playwright-report/

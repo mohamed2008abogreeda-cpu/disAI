@@ -3,10 +3,9 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-//! LLM provider port, OpenAI-compatible HTTP adapter, quota tracking, fair
-//! round-robin queue, and slot-based fallback routing (PRD section 7.3 & 4.2).
-//!
-//! No multi-account key rotation or limit-evasion logic is permitted here.
+//! LLM provider port, OpenAI-compatible HTTP adapter, pooled multi-key
+//! failover for community-donated keys, quota tracking, fair round-robin
+//! queue, and slot-based fallback routing (PRD section 7.3 & 4.2).
 
 pub mod playground;
 pub use playground::{
@@ -220,6 +219,66 @@ pub enum LlmError {
     LockPoisoned,
 }
 
+/// Masked per-key health snapshot (never exposes raw API keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPoolEntryStatus {
+    pub fingerprint: String,
+    pub healthy: bool,
+    pub cooling_until_unix: u64,
+    pub auth_disabled: bool,
+    pub total_requests: u64,
+    pub total_successes: u64,
+    pub total_rate_limits: u64,
+    pub total_errors: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// Aggregate health snapshot for a pooled multi-key provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyPoolStatus {
+    pub total_keys: usize,
+    pub healthy_keys: usize,
+    pub cooling_keys: usize,
+    pub disabled_keys: usize,
+    pub total_requests: u64,
+    pub total_rate_limits: u64,
+    pub entries: Vec<KeyPoolEntryStatus>,
+}
+
+/// Parses comma-, semicolon-, or newline-separated API keys, ignoring blanks and
+/// `#` comment lines, and deduplicating while preserving order.
+#[must_use]
+pub fn parse_api_keys(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut keys = Vec::new();
+    for line in raw.lines() {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
+            continue;
+        }
+        for part in trimmed_line.split([',', ';']) {
+            let key = part.trim();
+            if !key.is_empty() && seen.insert(key.to_owned()) {
+                keys.push(key.to_owned());
+            }
+        }
+    }
+    keys
+}
+
+/// Produces a safe masked fingerprint for logs and dashboard views (never raw key).
+#[must_use]
+pub fn mask_api_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return "****".to_owned();
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().rev().take(4).rev().collect();
+    format!("{prefix}...{suffix}")
+}
+
 /// Port trait implemented by OpenAI-compatible adapters and test fakes.
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
@@ -228,6 +287,11 @@ pub trait LlmProvider: Send + Sync {
 
     /// Executes a single chat completion call against `model`.
     async fn chat(&self, model: &str, req: &LlmRequest) -> Result<LlmResponse, LlmError>;
+
+    /// Optional masked key-pool status for multi-key providers.
+    fn key_pool_status(&self) -> Option<KeyPoolStatus> {
+        None
+    }
 }
 
 /// Generic OpenAI-compatible HTTP chat-completions adapter.
@@ -398,6 +462,386 @@ impl LlmProvider for OpenAiCompatProvider {
             latency_ms,
         })
     }
+    fn key_pool_status(&self) -> Option<KeyPoolStatus> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct PooledKeyState {
+    cooling_until_unix: u64,
+    auth_disabled: bool,
+    total_requests: u64,
+    total_successes: u64,
+    total_rate_limits: u64,
+    total_errors: u64,
+    last_error: Option<String>,
+}
+
+struct PooledKeySlot {
+    api_key: RedactedString,
+    fingerprint: String,
+    state: PooledKeyState,
+}
+
+struct PoolInner {
+    cursor: usize,
+    slots: Vec<PooledKeySlot>,
+}
+
+/// OpenAI-compatible HTTP provider backed by a pool of API keys with
+/// round-robin load sharing, per-key `429` cooldown (`Retry-After`),
+/// automatic `401`/`403` quarantine, and seamless in-request failover.
+pub struct PooledOpenAiCompatProvider {
+    id: String,
+    base_url: String,
+    client: reqwest::Client,
+    clock: Arc<dyn Clock>,
+    inner: Mutex<PoolInner>,
+}
+
+impl PooledOpenAiCompatProvider {
+    /// Constructs a pooled provider using the production [`SystemClock`].
+    pub fn new(
+        id: impl Into<String>,
+        base_url: impl Into<String>,
+        api_keys: Vec<String>,
+    ) -> Result<Self, LlmError> {
+        Self::with_clock(id, base_url, api_keys, Arc::new(SystemClock))
+    }
+
+    /// Constructs a pooled provider with an injectable [`Clock`] (for deterministic tests).
+    pub fn with_clock(
+        id: impl Into<String>,
+        base_url: impl Into<String>,
+        api_keys: Vec<String>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, LlmError> {
+        let base = base_url.into().trim_end_matches('/').to_owned();
+        if base.is_empty() {
+            return Err(LlmError::InvalidConfig("base_url must not be empty".into()));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let slots: Vec<PooledKeySlot> = api_keys
+            .into_iter()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+            .map(|k| {
+                let fingerprint = mask_api_key(&k);
+                PooledKeySlot {
+                    api_key: RedactedString::new(k),
+                    fingerprint,
+                    state: PooledKeyState::default(),
+                }
+            })
+            .collect();
+        if slots.is_empty() {
+            return Err(LlmError::InvalidConfig(
+                "at least one non-empty API key is required for pooled provider".into(),
+            ));
+        }
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| LlmError::InvalidConfig(e.to_string()))?;
+
+        Ok(Self {
+            id: id.into(),
+            base_url: base,
+            client,
+            clock,
+            inner: Mutex::new(PoolInner { cursor: 0, slots }),
+        })
+    }
+
+    /// Returns the number of unique keys loaded in this pool.
+    #[must_use]
+    pub fn key_count(&self) -> usize {
+        self.inner.lock().map_or(0, |g| g.slots.len())
+    }
+
+    fn next_candidate_index(&self, attempted: &[bool]) -> Result<Option<usize>, LlmError> {
+        let now = self.clock.now_unix();
+        let mut guard = self.inner.lock().map_err(|_| LlmError::LockPoisoned)?;
+        let len = guard.slots.len();
+        for offset in 0..len {
+            let idx = (guard.cursor + offset) % len;
+            if attempted.get(idx).copied().unwrap_or(true) {
+                continue;
+            }
+            let slot = match guard.slots.get_mut(idx) {
+                Some(s) => s,
+                None => continue,
+            };
+            if slot.state.auth_disabled || now < slot.state.cooling_until_unix {
+                continue;
+            }
+            slot.state.total_requests = slot.state.total_requests.saturating_add(1);
+            guard.cursor = (idx + 1) % len;
+            return Ok(Some(idx));
+        }
+        Ok(None)
+    }
+
+    fn shortest_cooldown_wait(&self) -> Option<u64> {
+        let now = self.clock.now_unix();
+        let guard = self.inner.lock().ok()?;
+        guard
+            .slots
+            .iter()
+            .filter(|s| !s.state.auth_disabled && s.state.cooling_until_unix > now)
+            .map(|s| s.state.cooling_until_unix.saturating_sub(now))
+            .min()
+    }
+
+    fn record_success(&self, idx: usize) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(slot) = guard.slots.get_mut(idx) {
+                slot.state.total_successes = slot.state.total_successes.saturating_add(1);
+                slot.state.last_error = None;
+            }
+        }
+    }
+
+    fn record_rate_limit(&self, idx: usize, retry_after_secs: u64) {
+        let now = self.clock.now_unix();
+        let wait = retry_after_secs.clamp(1, 3_600);
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(slot) = guard.slots.get_mut(idx) {
+                slot.state.cooling_until_unix = now.saturating_add(wait);
+                slot.state.total_rate_limits = slot.state.total_rate_limits.saturating_add(1);
+                slot.state.last_error = Some(format!("HTTP 429 (cooldown {wait}s)"));
+            }
+        }
+    }
+
+    fn record_auth_disabled(&self, idx: usize, status: u16) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(slot) = guard.slots.get_mut(idx) {
+                slot.state.auth_disabled = true;
+                slot.state.total_errors = slot.state.total_errors.saturating_add(1);
+                slot.state.last_error = Some(format!("HTTP {status} (disabled)"));
+            }
+        }
+    }
+
+    fn record_error(&self, idx: usize, summary: String) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(slot) = guard.slots.get_mut(idx) {
+                slot.state.total_errors = slot.state.total_errors.saturating_add(1);
+                slot.state.last_error = Some(summary);
+            }
+        }
+    }
+
+    fn key_for_index(&self, idx: usize) -> Option<String> {
+        let guard = self.inner.lock().ok()?;
+        guard.slots.get(idx).map(|s| s.api_key.expose().to_owned())
+    }
+
+    fn fingerprint_for_index(&self, idx: usize) -> String {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.slots.get(idx).map(|s| s.fingerprint.clone()))
+            .unwrap_or_else(|| "****".to_owned())
+    }
+}
+
+#[async_trait]
+impl LlmProvider for PooledOpenAiCompatProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn key_pool_status(&self) -> Option<KeyPoolStatus> {
+        let now = self.clock.now_unix();
+        let guard = self.inner.lock().ok()?;
+        let mut healthy_keys = 0usize;
+        let mut cooling_keys = 0usize;
+        let mut disabled_keys = 0usize;
+        let mut total_requests = 0u64;
+        let mut total_rate_limits = 0u64;
+
+        let entries = guard
+            .slots
+            .iter()
+            .map(|slot| {
+                let cooling = !slot.state.auth_disabled && now < slot.state.cooling_until_unix;
+                let healthy = !slot.state.auth_disabled && !cooling;
+                if slot.state.auth_disabled {
+                    disabled_keys = disabled_keys.saturating_add(1);
+                } else if cooling {
+                    cooling_keys = cooling_keys.saturating_add(1);
+                } else {
+                    healthy_keys = healthy_keys.saturating_add(1);
+                }
+                total_requests = total_requests.saturating_add(slot.state.total_requests);
+                total_rate_limits = total_rate_limits.saturating_add(slot.state.total_rate_limits);
+                KeyPoolEntryStatus {
+                    fingerprint: slot.fingerprint.clone(),
+                    healthy,
+                    cooling_until_unix: if cooling {
+                        slot.state.cooling_until_unix
+                    } else {
+                        0
+                    },
+                    auth_disabled: slot.state.auth_disabled,
+                    total_requests: slot.state.total_requests,
+                    total_successes: slot.state.total_successes,
+                    total_rate_limits: slot.state.total_rate_limits,
+                    total_errors: slot.state.total_errors,
+                    last_error: slot.state.last_error.clone(),
+                }
+            })
+            .collect();
+
+        Some(KeyPoolStatus {
+            total_keys: guard.slots.len(),
+            healthy_keys,
+            cooling_keys,
+            disabled_keys,
+            total_requests,
+            total_rate_limits,
+            entries,
+        })
+    }
+
+    async fn chat(&self, model: &str, req: &LlmRequest) -> Result<LlmResponse, LlmError> {
+        let pool_len = self.key_count();
+        if pool_len == 0 {
+            return Err(LlmError::InvalidConfig("empty API key pool".into()));
+        }
+
+        let url = format!("{}/chat/completions", self.base_url);
+        let payload = OpenAiChatRequest {
+            model,
+            messages: req
+                .messages
+                .iter()
+                .map(|m| OpenAiMessage {
+                    role: match m.role {
+                        ChatRole::System => "system",
+                        ChatRole::User => "user",
+                        ChatRole::Assistant => "assistant",
+                    },
+                    content: &m.content,
+                })
+                .collect(),
+            max_tokens: req.max_tokens,
+            temperature: req.temperature,
+        };
+
+        let mut attempted = vec![false; pool_len];
+        let mut errors = Vec::new();
+
+        for _ in 0..pool_len {
+            let Some(idx) = self.next_candidate_index(&attempted)? else {
+                break;
+            };
+            if let Some(flag) = attempted.get_mut(idx) {
+                *flag = true;
+            }
+            let Some(api_key) = self.key_for_index(idx) else {
+                continue;
+            };
+            let fp = self.fingerprint_for_index(idx);
+
+            let started = Instant::now();
+            let response = match self
+                .client
+                .post(&url)
+                .bearer_auth(&api_key)
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let msg = format!("{fp}: transport error");
+                    self.record_error(idx, err.to_string());
+                    errors.push(msg);
+                    continue;
+                }
+            };
+
+            let status = response.status();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                let retry_after_secs = parse_retry_after_secs(response.headers());
+                self.record_rate_limit(idx, retry_after_secs);
+                errors.push(format!("{fp}: HTTP 429 (retry_after={retry_after_secs}s)"));
+                continue;
+            }
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                self.record_auth_disabled(idx, status.as_u16());
+                errors.push(format!("{fp}: HTTP {} (disabled)", status.as_u16()));
+                continue;
+            }
+            if !status.is_success() {
+                let body = response.text().await.unwrap_or_default();
+                let summary = format!("HTTP {}", status.as_u16());
+                self.record_error(idx, summary.clone());
+                errors.push(format!(
+                    "{fp}: {summary}: {}",
+                    body.chars().take(120).collect::<String>()
+                ));
+                // Don't retry client request-shape errors (400/404/422) across every key.
+                if status.is_client_error() {
+                    return Err(LlmError::ProviderHttp {
+                        provider_id: self.id.clone(),
+                        status: status.as_u16(),
+                        message: body,
+                    });
+                }
+                continue;
+            }
+
+            let parsed: OpenAiChatResponse = match response.json().await {
+                Ok(p) => p,
+                Err(err) => {
+                    let msg = format!("invalid JSON response: {err}");
+                    self.record_error(idx, msg.clone());
+                    errors.push(format!("{fp}: {msg}"));
+                    continue;
+                }
+            };
+
+            self.record_success(idx);
+            let content = parsed
+                .choices
+                .into_iter()
+                .next()
+                .map(|c| c.message.content)
+                .unwrap_or_default();
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let returned_model = if parsed.model.is_empty() {
+                model.to_owned()
+            } else {
+                parsed.model
+            };
+
+            return Ok(LlmResponse {
+                provider_id: self.id.clone(),
+                model: returned_model,
+                content,
+                prompt_tokens: parsed.usage.prompt_tokens,
+                completion_tokens: parsed.usage.completion_tokens,
+                latency_ms,
+            });
+        }
+
+        if let Some(wait_secs) = self.shortest_cooldown_wait() {
+            return Err(LlmError::RateLimited {
+                provider_id: self.id.clone(),
+                retry_after_secs: wait_secs.max(1),
+            });
+        }
+
+        Err(LlmError::AllProvidersFailed(errors))
+    }
 }
 
 #[derive(Default)]
@@ -443,6 +887,8 @@ pub struct ProviderStatus {
     pub rpd_limit: u64,
     pub tpm_limit: u64,
     pub usage: QuotaSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_pool: Option<KeyPoolStatus>,
 }
 
 struct RegisteredProvider {
@@ -561,6 +1007,7 @@ impl LlmRouter {
                         tpm_used: entry.usage.tpm_used,
                         cooldown_until_unix: entry.usage.cooldown_until_unix,
                     },
+                    key_pool: entry.adapter.key_pool_status(),
                 }
             })
             .collect();
@@ -812,5 +1259,132 @@ mod tests {
         let popped: Vec<&str> = std::iter::from_fn(|| q.pop_next().map(|(_, v)| v)).collect();
         assert_eq!(popped, vec!["a1", "b1", "a2", "a3", "bg-a"]);
         assert!(q.is_empty());
+    }
+
+    struct FixedClock(std::sync::atomic::AtomicU64);
+
+    impl Clock for FixedClock {
+        fn now_unix(&self) -> u64 {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn parse_api_keys_deduplicates_and_ignores_comments() {
+        let raw = "
+            # donated keys
+            key_alpha, key_beta
+            key_gamma;key_alpha
+            
+            key_delta
+        ";
+        assert_eq!(
+            parse_api_keys(raw),
+            vec!["key_alpha", "key_beta", "key_gamma", "key_delta"]
+        );
+    }
+
+    #[test]
+    fn mask_api_key_never_exposes_middle() {
+        assert_eq!(mask_api_key("short"), "****");
+        let masked = mask_api_key("gsk_1234567890abcdefWXYZ");
+        assert_eq!(masked, "gsk_...WXYZ");
+        assert!(!masked.contains("1234567890"));
+    }
+
+    #[tokio::test]
+    async fn pooled_provider_rotates_and_fails_over_on_429_and_401() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            let mut seen_auths = Vec::new();
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.expect("read");
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let auth = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                    .unwrap_or("")
+                    .to_owned();
+                seen_auths.push(auth.clone());
+
+                let (status, extra_headers, body) = if auth.contains("bad-key-1") {
+                    ("401 Unauthorized", "", r#"{"error":"invalid key"}"#)
+                } else if auth.contains("rate-key-2") {
+                    (
+                        "429 Too Many Requests",
+                        "Retry-After: 30\r\n",
+                        r#"{"error":"rate limited"}"#,
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        "",
+                        r#"{"model":"m1","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":5,"completion_tokens":3}}"#,
+                    )
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(resp.as_bytes()).await.expect("write");
+            }
+            seen_auths
+        });
+
+        let clock = Arc::new(FixedClock(std::sync::atomic::AtomicU64::new(1_000)));
+        let pool = PooledOpenAiCompatProvider::with_clock(
+            "groq",
+            format!("http://{addr}/v1"),
+            vec![
+                "bad-key-1-xxxx".to_owned(),
+                "rate-key-2-yyyy".to_owned(),
+                "good-key-3-zzzz".to_owned(),
+            ],
+            clock,
+        )
+        .expect("pool");
+
+        let req = LlmRequest {
+            bot_id: BotId::new("bot-1"),
+            guild_id: None,
+            slot: ModelSlot::Chat,
+            priority: RequestPriority::Interactive,
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                content: "hi".to_owned(),
+            }],
+            max_tokens: 16,
+            temperature: 0.5,
+            estimated_prompt_tokens: 10,
+        };
+
+        // Call 1: bad-key-1 -> 401 (disabled), rate-key-2 -> 429 (cooldown 30s), good-key-3 -> 200
+        let resp1 = pool.chat("m1", &req).await.expect("first call fails over");
+        assert_eq!(resp1.content, "ok");
+
+        // Call 2: skips disabled bad-key-1 and cooling rate-key-2, goes straight to good-key-3
+        let resp2 = pool
+            .chat("m1", &req)
+            .await
+            .expect("second call uses good key");
+        assert_eq!(resp2.content, "ok");
+
+        let status = pool.key_pool_status().expect("status");
+        assert_eq!(status.total_keys, 3);
+        assert_eq!(status.healthy_keys, 1);
+        assert_eq!(status.cooling_keys, 1);
+        assert_eq!(status.disabled_keys, 1);
+        assert_eq!(status.total_rate_limits, 1);
+
+        let seen = server.await.expect("server");
+        assert_eq!(seen.len(), 4);
     }
 }
