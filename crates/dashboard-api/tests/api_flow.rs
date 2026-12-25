@@ -1,7 +1,8 @@
 use auth_perms::{AuthConfig, AuthPermsService};
 use axum::body::{to_bytes, Body};
-use axum::http::{Method, Request, StatusCode};
-use dashboard_api::{build_api_router, ApiState, BotFleetController};
+use axum::http::header::SET_COOKIE;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use dashboard_api::{build_api_router, ApiState, BotFleetController, SESSION_COOKIE_NAME};
 use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
 use llm_router::LlmRouter;
 use logs_audit::LogsAuditService;
@@ -54,13 +55,13 @@ async fn setup_app() -> axum::Router {
     })
 }
 
-async fn send_json(
+async fn send_json_with_headers(
     app: &axum::Router,
     method: Method,
     uri: &str,
     bearer: Option<&str>,
     body: Option<Value>,
-) -> (StatusCode, Value) {
+) -> (StatusCode, HeaderMap, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -72,9 +73,43 @@ async fn send_json(
     let req = builder.body(req_body).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
+    let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, headers, json)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let (status, _headers, json) = send_json_with_headers(app, method, uri, bearer, body).await;
     (status, json)
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> String {
+    let prefix = format!("{SESSION_COOKIE_NAME}=");
+    let raw = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with(&prefix))
+        .expect("expected Set-Cookie header for fleet_session");
+    let first_pair = raw
+        .split(';')
+        .next()
+        .expect("Set-Cookie missing name=value pair");
+    let token = first_pair
+        .strip_prefix(&prefix)
+        .expect("Set-Cookie missing fleet_session= prefix");
+    assert!(
+        !token.is_empty(),
+        "expected non-empty session token in Set-Cookie header"
+    );
+    token.to_owned()
 }
 
 #[tokio::test]
@@ -97,7 +132,7 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let (status, login1) = send_json(
+    let (status, login1_headers, login1) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -107,7 +142,9 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(login1["totp_enrollment_required"], false);
-    let token = login1["session_token"].as_str().unwrap();
+    assert!(login1.get("session_token").is_none());
+    let token_owned = extract_session_cookie(&login1_headers);
+    let token = token_owned.as_str();
 
     // 3. Secrets store round-trip; list never leaks value; audit logs access without leaking.
     let (status, _) = send_json(
@@ -180,7 +217,7 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let (status, guest_login) = send_json(
+    let (status, guest_headers, guest_login) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -189,7 +226,9 @@ async fn end_to_end_phase1_http_api_and_audit_trail() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let guest_tok = guest_login["session_token"].as_str().unwrap();
+    assert!(guest_login.get("session_token").is_none());
+    let guest_tok_owned = extract_session_cookie(&guest_headers);
+    let guest_tok = guest_tok_owned.as_str();
 
     let (status, _) = send_json(&app, Method::GET, "/api/v1/secrets", Some(guest_tok), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
