@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use auth_perms::{totp, AuthConfig, AuthPermsService};
 use axum::body::{to_bytes, Body};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::header::SET_COOKIE;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use core_types::Scope;
-use dashboard_api::{build_api_router, ApiState, BotFleetController};
+use dashboard_api::{build_api_router, ApiState, BotFleetController, SESSION_COOKIE_NAME};
 use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
 use llm_router::{LlmError, LlmProvider, LlmRequest, LlmResponse, LlmRouter, ProviderQuota};
 use logs_audit::LogsAuditService;
@@ -41,13 +42,13 @@ struct TestHarness {
     owner_id: String,
 }
 
-async fn send_json(
+async fn send_json_with_headers(
     app: &axum::Router,
     method: Method,
     uri: &str,
     bearer: Option<&str>,
     body: Option<Value>,
-) -> (StatusCode, Value) {
+) -> (StatusCode, HeaderMap, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -59,9 +60,43 @@ async fn send_json(
     let req = builder.body(req_body).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
+    let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, headers, json)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let (status, _headers, json) = send_json_with_headers(app, method, uri, bearer, body).await;
     (status, json)
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> String {
+    let prefix = format!("{SESSION_COOKIE_NAME}=");
+    let raw = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with(&prefix))
+        .expect("expected Set-Cookie header for fleet_session");
+    let first_pair = raw
+        .split(';')
+        .next()
+        .expect("Set-Cookie missing name=value pair");
+    let token = first_pair
+        .strip_prefix(&prefix)
+        .expect("Set-Cookie missing fleet_session= prefix");
+    assert!(
+        !token.is_empty(),
+        "expected non-empty session token in Set-Cookie header"
+    );
+    token.to_owned()
 }
 
 async fn setup_harness() -> TestHarness {
@@ -139,7 +174,7 @@ async fn setup_harness() -> TestHarness {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(status_after["owner_exists"], true);
 
-    let (st, login1) = send_json(
+    let (st, login1_headers, login1) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -148,7 +183,9 @@ async fn setup_harness() -> TestHarness {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let temp = login1["session_token"].as_str().unwrap();
+    assert!(login1.get("session_token").is_none());
+    let temp_owned = extract_session_cookie(&login1_headers);
+    let temp = temp_owned.as_str();
 
     let (st, enroll) = send_json(
         &app,
@@ -173,7 +210,7 @@ async fn setup_harness() -> TestHarness {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, login2) = send_json(
+    let (st, login2_headers, login2) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -186,7 +223,8 @@ async fn setup_harness() -> TestHarness {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let owner_token = login2["session_token"].as_str().unwrap().to_owned();
+    assert!(login2.get("session_token").is_none());
+    let owner_token = extract_session_cookie(&login2_headers);
 
     TestHarness {
         app,
@@ -455,7 +493,7 @@ async fn permission_matrix_and_settings_ui_revert_flow() {
         assert_eq!(st, StatusCode::CREATED);
     }
 
-    let (st, hlogin) = send_json(
+    let (st, hlogin_headers, hlogin) = send_json_with_headers(
         &h.app,
         Method::POST,
         "/api/v1/auth/login",
@@ -464,7 +502,9 @@ async fn permission_matrix_and_settings_ui_revert_flow() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let helper_tok = Some(hlogin["session_token"].as_str().unwrap());
+    assert!(hlogin.get("session_token").is_none());
+    let helper_tok_owned = extract_session_cookie(&hlogin_headers);
+    let helper_tok = Some(helper_tok_owned.as_str());
 
     // Helper sees ONLY bot-1, denied on bot-2 control, persona edit, send-as-bot, and guild-2 logs.
     let (st, visible) = send_json(&h.app, Method::GET, "/api/v1/bots", helper_tok, None).await;

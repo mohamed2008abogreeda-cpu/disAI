@@ -1,8 +1,9 @@
 use auth_perms::{totp, AuthConfig, AuthPermsService};
 use axum::body::{to_bytes, Body};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::header::SET_COOKIE;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use core_types::Scope;
-use dashboard_api::{build_api_router, ApiState, BotFleetController};
+use dashboard_api::{build_api_router, ApiState, BotFleetController, SESSION_COOKIE_NAME};
 use discord_adapter::{BotSupervisor, DiscordPort, InMemoryDiscordFake};
 use llm_router::LlmRouter;
 use logs_audit::LogsAuditService;
@@ -13,13 +14,13 @@ use std::sync::Arc;
 use storage::{SecretCipher, SqliteStorage, StoragePort};
 use tower::ServiceExt;
 
-async fn send_json(
+async fn send_json_with_headers(
     app: &axum::Router,
     method: Method,
     uri: &str,
     bearer: Option<&str>,
     body: Option<Value>,
-) -> (StatusCode, Value) {
+) -> (StatusCode, HeaderMap, Value) {
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
@@ -31,9 +32,43 @@ async fn send_json(
     let req = builder.body(req_body).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
+    let headers = resp.headers().clone();
     let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, headers, json)
+}
+
+async fn send_json(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    bearer: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let (status, _headers, json) = send_json_with_headers(app, method, uri, bearer, body).await;
     (status, json)
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> String {
+    let prefix = format!("{SESSION_COOKIE_NAME}=");
+    let raw = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with(&prefix))
+        .expect("expected Set-Cookie header for fleet_session");
+    let first_pair = raw
+        .split(';')
+        .next()
+        .expect("Set-Cookie missing name=value pair");
+    let token = first_pair
+        .strip_prefix(&prefix)
+        .expect("Set-Cookie missing fleet_session= prefix");
+    assert!(
+        !token.is_empty(),
+        "expected non-empty session token in Set-Cookie header"
+    );
+    token.to_owned()
 }
 
 #[tokio::test]
@@ -90,7 +125,7 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     assert_eq!(st, StatusCode::CREATED);
     let owner_id = owner["id"].as_str().unwrap().to_owned();
 
-    let (_, login1) = send_json(
+    let (_, login1_headers, login1) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -98,7 +133,9 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
         Some(json!({ "username": "owner", "password": "owner-pass-value-1" })),
     )
     .await;
-    let tok1 = login1["session_token"].as_str().unwrap();
+    assert!(login1.get("session_token").is_none());
+    let tok1_owned = extract_session_cookie(&login1_headers);
+    let tok1 = tok1_owned.as_str();
     let (_, enroll) = send_json(
         &app,
         Method::POST,
@@ -119,7 +156,7 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, login2) = send_json(
+    let (st, login2_headers, login2) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -132,7 +169,9 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    let tok1 = login2["session_token"].as_str().unwrap();
+    assert!(login2.get("session_token").is_none());
+    let tok1_owned = extract_session_cookie(&login2_headers);
+    let tok1 = tok1_owned.as_str();
 
     // Create reviewer user with memory.review ONLY (missing logs.conversations -> denied by I-10).
     let (st, inv) = send_json(
@@ -159,7 +198,7 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
     )
     .await;
     assert_eq!(st, StatusCode::CREATED);
-    let (_, rev_login) = send_json(
+    let (_, rev_headers, rev_login) = send_json_with_headers(
         &app,
         Method::POST,
         "/api/v1/auth/login",
@@ -167,7 +206,9 @@ async fn phase4_memory_profiles_isolation_and_backup_http_flow() {
         Some(json!({ "username": "reviewer", "password": "reviewer-pass-value-1" })),
     )
     .await;
-    let rev_tok = rev_login["session_token"].as_str().unwrap();
+    assert!(rev_login.get("session_token").is_none());
+    let rev_tok_owned = extract_session_cookie(&rev_headers);
+    let rev_tok = rev_tok_owned.as_str();
 
     // Seed pending item via auto-extraction.
     let extracted = memory

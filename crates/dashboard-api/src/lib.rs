@@ -545,7 +545,6 @@ async fn login_handler(
     let mut response = (
         StatusCode::OK,
         Json(json!({
-            "session_token": res.session_token,
             "csrf_token": res.csrf_token,
             "session": res.session,
             "account": res.account,
