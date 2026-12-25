@@ -14,8 +14,9 @@ pub mod youtube;
 pub use alerts::{AlertDeliveryPort, AlertDispatcher, AlertEvent, DeliveredAlert};
 pub use mcp::{McpServerConfig, McpToolSpec};
 pub use policy::{
-    evaluate_policy, CausedBy, DiscordPermission, Initiative, PendingConfirmation, PolicyDecision,
-    ServerAutonomyPolicy, ToolCategory, ToolRisk,
+    evaluate_policy, evaluate_policy_with_mode, CausedBy, DiscordPermission, Initiative,
+    OwnDecisionMode, PendingConfirmation, PolicyDecision, ServerAutonomyPolicy, ToolCategory,
+    ToolRisk,
 };
 pub use search::{
     InMemorySearchFake, MultiSourceSearch, PageSummarizer, SearchError, SearchPort, SearchResult,
@@ -123,10 +124,15 @@ pub enum ToolRunOutcome {
     PendingConfirmation(PendingConfirmation),
 }
 
+/// Default lifetime in seconds for pending user confirmations.
+pub const DEFAULT_CONFIRMATION_TTL_SECS: u64 = 300;
+
 /// Central tool registry with filtering, I-1 enforcement, rate limiting, and execution logs.
 pub struct ToolRegistry {
     tools: HashMap<String, Arc<dyn Tool>>,
     max_calls_per_minute: u32,
+    confirmation_ttl_secs: u64,
+    own_decision_mode: OwnDecisionMode,
     call_windows: Mutex<HashMap<String, (u64, u32)>>,
     pending: Mutex<BTreeMap<String, PendingConfirmation>>,
     logs: Mutex<Vec<ToolExecutionLogEntry>>,
@@ -139,11 +145,27 @@ impl ToolRegistry {
         Self {
             tools: HashMap::new(),
             max_calls_per_minute: max_calls_per_minute.max(1),
+            confirmation_ttl_secs: DEFAULT_CONFIRMATION_TTL_SECS,
+            own_decision_mode: OwnDecisionMode::default(),
             call_windows: Mutex::new(HashMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             logs: Mutex::new(Vec::new()),
             mcp_servers: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Configures the TTL in seconds for pending user confirmations.
+    #[must_use]
+    pub fn with_confirmation_ttl_secs(mut self, ttl_secs: u64) -> Self {
+        self.confirmation_ttl_secs = ttl_secs;
+        self
+    }
+
+    /// Configures how `Initiative::OwnDecision` calls are handled (`tools.dangerous.own_decision_mode`).
+    #[must_use]
+    pub fn with_own_decision_mode(mut self, mode: OwnDecisionMode) -> Self {
+        self.own_decision_mode = mode;
+        self
     }
 
     pub fn register(&mut self, tool: Arc<dyn Tool>) {
@@ -185,24 +207,7 @@ impl ToolRegistry {
         let mut out = Vec::new();
         for tool in self.tools.values() {
             let d = tool.descriptor();
-            if !ctx.enabled_categories.contains(&d.category) {
-                continue;
-            }
-            if ctx.disabled_tools.contains(&d.name) {
-                continue;
-            }
-            if !d
-                .required_capabilities
-                .iter()
-                .all(|cap| ctx.model_capabilities.contains(cap))
-            {
-                continue;
-            }
-            if !d
-                .required_discord_perms
-                .iter()
-                .all(|p| ctx.bot_discord_perms.contains(p))
-            {
+            if validate_tool_context(ctx, d).is_err() {
                 continue;
             }
             if let Some(ref q) = norm_query {
@@ -222,8 +227,8 @@ impl ToolRegistry {
         out
     }
 
-    /// Evaluates policy (I-1 first!), enforces the per-minute cap, runs or queues the call,
-    /// and writes an entry to `tool_execution_log`.
+    /// Evaluates context guards and policy (I-1 always enforced), enforces the per-minute cap,
+    /// runs or queues the call, and writes an entry to `tool_execution_log`.
     pub async fn execute(
         &self,
         ctx: &ToolCallContext,
@@ -240,13 +245,26 @@ impl ToolRegistry {
             CausedBy::System { source } => format!("system:{source}"),
         };
 
+        if let Err(reason) = validate_tool_context(ctx, &desc) {
+            self.push_log(
+                ctx,
+                tool_name,
+                "denied",
+                Some(reason.clone()),
+                initiative,
+                caused_by_label,
+            )?;
+            return Err(ToolError::Denied(reason));
+        }
+
         // Always enforce I-1 & execution policy before rate limiting or running.
-        match evaluate_policy(
+        match evaluate_policy_with_mode(
             &desc.required_discord_perms,
             desc.risk,
             initiative,
             &ctx.caused_by,
             &ctx.autonomy,
+            self.own_decision_mode,
         ) {
             PolicyDecision::Deny { reason } => {
                 self.push_log(
@@ -329,25 +347,57 @@ impl ToolRegistry {
             let Some(item) = guard.get(confirmation_id) else {
                 return Err(ToolError::ConfirmationNotFound(confirmation_id.to_owned()));
             };
-            if item.requester_user_id != actor_user_id {
+            if item.requester_user_id != actor_user_id
+                || item.bot_id != ctx.bot_id
+                || item.guild_id != ctx.guild_id
+            {
                 return Err(ToolError::ConfirmationNotFound(confirmation_id.to_owned()));
             }
-            guard
+            let item = guard
                 .remove(confirmation_id)
-                .ok_or_else(|| ToolError::ConfirmationNotFound(confirmation_id.to_owned()))?
+                .ok_or_else(|| ToolError::ConfirmationNotFound(confirmation_id.to_owned()))?;
+            if ctx.now_unix.saturating_sub(item.created_at_unix) > self.confirmation_ttl_secs {
+                return Err(ToolError::ConfirmationNotFound(confirmation_id.to_owned()));
+            }
+            item
         };
 
         let Some(tool) = self.tools.get(&pending.tool_name).cloned() else {
             return Err(ToolError::NotFound(pending.tool_name));
         };
+        let desc = tool.descriptor();
+        let actor_label = format!("human:{actor_user_id}");
+
+        // Re-check tool/category/capability/bot-perm guards at confirmation time.
+        if let Err(reason) = validate_tool_context(ctx, desc) {
+            self.push_log(
+                ctx,
+                &pending.tool_name,
+                "denied",
+                Some(reason.clone()),
+                Initiative::UserRequest,
+                actor_label,
+            )?;
+            return Err(ToolError::Denied(reason));
+        }
+
         // Re-check I-1 at confirmation time in case permissions changed.
-        if let PolicyDecision::Deny { reason } = evaluate_policy(
-            &tool.descriptor().required_discord_perms,
-            tool.descriptor().risk,
+        if let PolicyDecision::Deny { reason } = evaluate_policy_with_mode(
+            &desc.required_discord_perms,
+            desc.risk,
             Initiative::OwnDecision,
             &ctx.caused_by,
             &ctx.autonomy,
+            OwnDecisionMode::Immediate,
         ) {
+            self.push_log(
+                ctx,
+                &pending.tool_name,
+                "denied",
+                Some(reason.clone()),
+                Initiative::UserRequest,
+                actor_label,
+            )?;
             return Err(ToolError::Denied(reason));
         }
 
@@ -362,7 +412,7 @@ impl ToolRegistry {
             "executed_confirmed",
             None,
             Initiative::UserRequest,
-            format!("human:{actor_user_id}"),
+            actor_label,
         )?;
         Ok(res)
     }
@@ -421,4 +471,24 @@ impl ToolRegistry {
             });
         Ok(())
     }
+}
+
+fn validate_tool_context(ctx: &ToolCallContext, desc: &ToolDescriptor) -> Result<(), String> {
+    if ctx.disabled_tools.contains(&desc.name) {
+        return Err(format!("tool '{}' is disabled", desc.name));
+    }
+    if !ctx.enabled_categories.contains(&desc.category) {
+        return Err(format!("tool category {:?} is disabled", desc.category));
+    }
+    for cap in &desc.required_capabilities {
+        if !ctx.model_capabilities.contains(cap) {
+            return Err(format!("model lacks required capability '{cap}'"));
+        }
+    }
+    for perm in &desc.required_discord_perms {
+        if !ctx.bot_discord_perms.contains(perm) {
+            return Err(format!("bot lacks required Discord permission {perm:?}"));
+        }
+    }
+    Ok(())
 }

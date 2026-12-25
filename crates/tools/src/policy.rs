@@ -88,21 +88,37 @@ pub enum PolicyDecision {
     Deny { reason: String },
 }
 
-/// Evaluates PRD section 7.6 execution rules with invariant I-1 always checked first.
+/// Controls whether `Initiative::OwnDecision` calls execute immediately or require confirmation.
+/// Driven by the `tools.dangerous.own_decision_mode` setting (Owner decision 6.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnDecisionMode {
+    #[default]
+    Immediate,
+    Confirm,
+}
+
+/// Evaluates PRD section 7.6 execution rules with invariant I-1 always checked first,
+/// honoring the configured [`OwnDecisionMode`] (`tools.dangerous.own_decision_mode`).
+///
+/// Invariant I-1 (caller Discord permissions), rate caps, protected-user checks,
+/// auditing, and alerts are never bypassed regardless of `initiative` or `own_decision_mode`.
 #[must_use]
-pub fn evaluate_policy(
+pub fn evaluate_policy_with_mode(
     required_perms: &[DiscordPermission],
     risk: ToolRisk,
     initiative: Initiative,
     caused_by: &CausedBy,
     autonomy: &ServerAutonomyPolicy,
+    own_decision_mode: OwnDecisionMode,
 ) -> PolicyDecision {
     match caused_by {
         CausedBy::Human {
             discord_permissions,
             ..
         } => {
-            // I-1 ALWAYS applies first, regardless of what the model claims in `initiative`.
+            // I-1 ALWAYS applies first, regardless of what the model claims in `initiative`
+            // or what `own_decision_mode` is configured.
             for perm in required_perms {
                 if !discord_permissions.contains(perm) {
                     return PolicyDecision::Deny {
@@ -111,7 +127,10 @@ pub fn evaluate_policy(
                 }
             }
             match initiative {
-                Initiative::OwnDecision => PolicyDecision::ExecuteNow,
+                Initiative::OwnDecision => match own_decision_mode {
+                    OwnDecisionMode::Immediate => PolicyDecision::ExecuteNow,
+                    OwnDecisionMode::Confirm => PolicyDecision::RequireConfirmation,
+                },
                 Initiative::UserRequest => PolicyDecision::RequireConfirmation,
             }
         }
@@ -130,6 +149,26 @@ pub fn evaluate_policy(
             }
         }
     }
+}
+
+/// Evaluates PRD section 7.6 execution rules with invariant I-1 always checked first.
+/// Uses [`OwnDecisionMode::Immediate`] as the default mode.
+#[must_use]
+pub fn evaluate_policy(
+    required_perms: &[DiscordPermission],
+    risk: ToolRisk,
+    initiative: Initiative,
+    caused_by: &CausedBy,
+    autonomy: &ServerAutonomyPolicy,
+) -> PolicyDecision {
+    evaluate_policy_with_mode(
+        required_perms,
+        risk,
+        initiative,
+        caused_by,
+        autonomy,
+        OwnDecisionMode::default(),
+    )
 }
 
 /// Stored action awaiting explicit user confirmation (`initiative = user_request`).
