@@ -2,12 +2,15 @@
 //! for the `voice` service (`fleet.voice.v1`).
 
 use crate::{
-    health_from_proto, health_to_proto, proto, HealthBackend, ServiceClient, ServiceError,
+    grpc_security, health_from_proto, health_to_proto, proto, GrpcAuthInterceptor, GrpcAuthPolicy,
+    GrpcTransportConfig, HealthBackend, ServiceClient, ServiceError,
 };
 use async_trait::async_trait;
 use core_types::ServiceHealth;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::Arc;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 
 /// Request to join a guild voice channel.
@@ -209,23 +212,52 @@ impl VoiceClient for InProcessVoiceClient {
 #[derive(Clone)]
 pub struct GrpcVoiceClient {
     inner: proto::fleet::voice::v1::voice_service_client::VoiceServiceClient<Channel>,
+    bearer_token: Option<String>,
+}
+
+impl fmt::Debug for GrpcVoiceClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcVoiceClient")
+            .field("has_bearer_token", &self.bearer_token.is_some())
+            .finish()
+    }
 }
 
 impl GrpcVoiceClient {
+    /// Connects to a remote gRPC `VoiceService` endpoint with default hardened transport settings.
     pub async fn connect(endpoint: impl Into<String>) -> Result<Self, ServiceError> {
-        let endpoint = endpoint.into();
-        let channel = Channel::from_shared(endpoint)
-            .map_err(|e| ServiceError::InvalidArgument(e.to_string()))?
-            .connect()
-            .await
-            .map_err(|e| ServiceError::Transport(e.to_string()))?;
-        Ok(Self::from_channel(channel))
+        Self::connect_with_config(endpoint, GrpcTransportConfig::default(), None).await
     }
 
+    /// Connects with explicit transport limits, timeouts, plaintext policy, and optional bearer token.
+    pub async fn connect_with_config(
+        endpoint: impl Into<String>,
+        config: GrpcTransportConfig,
+        bearer_token: Option<String>,
+    ) -> Result<Self, ServiceError> {
+        if let Some(ref token) = bearer_token {
+            grpc_security::validate_bearer_token(token)?;
+        }
+        let endpoint = endpoint.into();
+        let channel = grpc_security::connect_endpoint(&endpoint, &config).await?;
+        let inner = proto::fleet::voice::v1::voice_service_client::VoiceServiceClient::new(channel)
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size);
+        Ok(Self {
+            inner,
+            bearer_token,
+        })
+    }
+
+    /// Wraps an existing `tonic` channel with default message-size limits.
     #[must_use]
     pub fn from_channel(channel: Channel) -> Self {
+        let config = GrpcTransportConfig::default();
         Self {
-            inner: proto::fleet::voice::v1::voice_service_client::VoiceServiceClient::new(channel),
+            inner: proto::fleet::voice::v1::voice_service_client::VoiceServiceClient::new(channel)
+                .max_decoding_message_size(config.max_decoding_message_size)
+                .max_encoding_message_size(config.max_encoding_message_size),
+            bearer_token: None,
         }
     }
 }
@@ -238,12 +270,13 @@ impl ServiceClient for GrpcVoiceClient {
 
     async fn health_check(&self, caller: &str) -> Result<ServiceHealth, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .health_check(proto::fleet::common::v1::HealthCheckRequest {
+        let req = grpc_security::prepare_request(
+            proto::fleet::common::v1::HealthCheckRequest {
                 caller: caller.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.health_check(req).await?.into_inner();
         Ok(health_from_proto(resp))
     }
 }
@@ -252,17 +285,18 @@ impl ServiceClient for GrpcVoiceClient {
 impl VoiceClient for GrpcVoiceClient {
     async fn join_channel(&self, req: JoinVoiceReq) -> Result<JoinVoiceRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .join_channel(proto::fleet::voice::v1::JoinVoiceRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::voice::v1::JoinVoiceRequest {
                 bot_id: req.bot_id,
                 guild_id: req.guild_id,
                 channel_id: req.channel_id,
                 trigger: req.trigger,
                 require_explicit_consent: req.require_explicit_consent,
                 initial_human_members: req.initial_human_members,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.join_channel(rpc_req).await?.into_inner();
         Ok(JoinVoiceRes {
             joined: resp.joined,
             text_notice: resp.text_notice,
@@ -278,14 +312,15 @@ impl VoiceClient for GrpcVoiceClient {
         reason: &str,
     ) -> Result<bool, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .leave_channel(proto::fleet::voice::v1::LeaveVoiceRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::voice::v1::LeaveVoiceRequest {
                 bot_id: bot_id.to_owned(),
                 guild_id: guild_id.to_owned(),
                 reason: reason.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.leave_channel(rpc_req).await?.into_inner();
         Ok(resp.left)
     }
 
@@ -296,14 +331,15 @@ impl VoiceClient for GrpcVoiceClient {
         deafened: bool,
     ) -> Result<bool, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .set_deaf_me(proto::fleet::voice::v1::SetDeafMeRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::voice::v1::SetDeafMeRequest {
                 guild_id: guild_id.to_owned(),
                 user_id: user_id.to_owned(),
                 deafened,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.set_deaf_me(rpc_req).await?.into_inner();
         Ok(resp.deafened)
     }
 
@@ -312,8 +348,8 @@ impl VoiceClient for GrpcVoiceClient {
         req: AudioSegmentReq,
     ) -> Result<AudioSegmentRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .submit_audio_segment(proto::fleet::voice::v1::AudioSegmentRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::voice::v1::AudioSegmentRequest {
                 bot_id: req.bot_id,
                 guild_id: req.guild_id,
                 speaker_id: req.speaker_id,
@@ -322,9 +358,10 @@ impl VoiceClient for GrpcVoiceClient {
                 transcript: req.transcript,
                 bot_names: req.bot_names,
                 now_unix: req.now_unix,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.submit_audio_segment(rpc_req).await?.into_inner();
         Ok(AudioSegmentRes {
             ignored: resp.ignored,
             ignore_reason: resp.ignore_reason,
@@ -336,15 +373,16 @@ impl VoiceClient for GrpcVoiceClient {
 
     async fn speak_text(&self, req: SpeakTextReq) -> Result<SpeakTextRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .speak_text(proto::fleet::voice::v1::SpeakTextRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::voice::v1::SpeakTextRequest {
                 bot_id: req.bot_id,
                 guild_id: req.guild_id,
                 text: req.text,
                 persona_id: req.persona_id,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.speak_text(rpc_req).await?.into_inner();
         Ok(SpeakTextRes {
             provider_used: resp.provider_used,
             voice_id_used: resp.voice_id_used,
@@ -355,12 +393,13 @@ impl VoiceClient for GrpcVoiceClient {
 
     async fn get_studio_config(&self, persona_id: &str) -> Result<VoiceStudioDto, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .get_studio_config(proto::fleet::voice::v1::GetStudioConfigRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::voice::v1::GetStudioConfigRequest {
                 persona_id: persona_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.get_studio_config(rpc_req).await?.into_inner();
         Ok(studio_from_proto(resp))
     }
 
@@ -369,10 +408,9 @@ impl VoiceClient for GrpcVoiceClient {
         cfg: VoiceStudioDto,
     ) -> Result<VoiceStudioDto, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .save_studio_config(studio_to_proto(cfg))
-            .await?
-            .into_inner();
+        let rpc_req =
+            grpc_security::prepare_request(studio_to_proto(cfg), self.bearer_token.as_deref())?;
+        let resp = client.save_studio_config(rpc_req).await?.into_inner();
         Ok(studio_from_proto(resp))
     }
 }
@@ -388,11 +426,34 @@ impl GrpcVoiceServer {
         Self { backend }
     }
 
+    /// Wraps this adapter in a `tonic` generated service ready for `Server::builder()`.
+    ///
+    /// Note: every handler fails closed with `UNAUTHENTICATED` unless paired with
+    /// [`Self::into_service_with_auth`] / [`GrpcAuthInterceptor`].
     #[must_use]
     pub fn into_service(
         self,
     ) -> proto::fleet::voice::v1::voice_service_server::VoiceServiceServer<Self> {
+        let config = GrpcTransportConfig::default();
         proto::fleet::voice::v1::voice_service_server::VoiceServiceServer::new(self)
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size)
+    }
+
+    /// Wraps this adapter with bearer-token authentication and message-size limits.
+    #[must_use]
+    pub fn into_service_with_auth(
+        self,
+        policy: Arc<GrpcAuthPolicy>,
+        config: &GrpcTransportConfig,
+    ) -> InterceptedService<
+        proto::fleet::voice::v1::voice_service_server::VoiceServiceServer<Self>,
+        GrpcAuthInterceptor,
+    > {
+        let svc = proto::fleet::voice::v1::voice_service_server::VoiceServiceServer::new(self)
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size);
+        InterceptedService::new(svc, GrpcAuthInterceptor::new(policy))
     }
 }
 
@@ -402,6 +463,7 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
+        let _identity = grpc_security::extract_caller_identity(&request)?;
         let health = self
             .backend
             .health_check(&request.into_inner().caller)
@@ -414,7 +476,9 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::JoinVoiceRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::JoinVoiceResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
         let res = self
             .backend
             .join_channel(JoinVoiceReq {
@@ -441,7 +505,9 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::LeaveVoiceRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::LeaveVoiceResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
         let left = self
             .backend
             .leave_channel(&inner.bot_id, &inner.guild_id, &inner.reason)
@@ -456,7 +522,9 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::SetDeafMeRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::SetDeafMeResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
         let deafened = self
             .backend
             .set_deaf_me(&inner.guild_id, &inner.user_id, inner.deafened)
@@ -474,7 +542,9 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::AudioSegmentRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::AudioSegmentResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
         let res = self
             .backend
             .submit_audio_segment(AudioSegmentReq {
@@ -504,7 +574,9 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::SpeakTextRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::SpeakTextResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
         let res = self
             .backend
             .speak_text(SpeakTextReq {
@@ -529,6 +601,7 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::GetStudioConfigRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::StudioConfigMessage>, tonic::Status> {
+        let _identity = grpc_security::extract_caller_identity(&request)?;
         let cfg = self
             .backend
             .get_studio_config(&request.into_inner().persona_id)
@@ -541,6 +614,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::StudioConfigMessage>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::StudioConfigMessage>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        grpc_security::require_global_scope(&identity)?;
         let saved = self
             .backend
             .save_studio_config(studio_from_proto(request.into_inner()))

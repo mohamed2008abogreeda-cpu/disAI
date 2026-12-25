@@ -1,11 +1,11 @@
 use async_trait::async_trait;
 use core_types::{Scope, ScopeKind, ServiceHealth, ServiceState};
 use service_api::{
-    ForgetMeRes, GetSettingReq, GetSettingRes, GrpcMemoryClient, GrpcMemoryServer,
-    GrpcSettingsClient, GrpcSettingsServer, GuildIsolationRes, HealthBackend,
-    InProcessMemoryClient, InProcessSettingsClient, MemoryBackend, MemoryClient, MemoryDto,
-    ProfileDto, RecallReq, RememberReq, ServiceClient, ServiceError, SetSettingReq, SetSettingRes,
-    SettingMeta, SettingsBackend, SettingsClient,
+    CallerIdentity, ForgetMeRes, GetSettingReq, GetSettingRes, GrpcAuthPolicy, GrpcMemoryClient,
+    GrpcMemoryServer, GrpcSettingsClient, GrpcSettingsServer, GrpcTransportConfig,
+    GuildIsolationRes, HealthBackend, InProcessMemoryClient, InProcessSettingsClient,
+    MemoryBackend, MemoryClient, MemoryDto, ProfileDto, RecallReq, RememberReq, ServiceClient,
+    ServiceError, SetSettingReq, SetSettingRes, SettingMeta, SettingsBackend, SettingsClient,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -173,7 +173,23 @@ async fn contract_suite_passes_over_grpc() {
     let incoming = TcpListenerStream::new(listener);
 
     let (tx, rx) = oneshot::channel::<()>();
-    let svc = GrpcSettingsServer::new(backend).into_service();
+    let token = "contract-test-settings-bearer-token-0123456789";
+    let policy = Arc::new(
+        GrpcAuthPolicy::new(vec![(
+            token.to_owned(),
+            CallerIdentity {
+                service_id: "contract-test".to_owned(),
+                actor_id: "owner".to_owned(),
+                guild_scope: None,
+            },
+        )])
+        .unwrap(),
+    );
+    let config = GrpcTransportConfig {
+        allow_insecure_plaintext: true,
+        ..GrpcTransportConfig::default()
+    };
+    let svc = GrpcSettingsServer::new(backend).into_service_with_auth(policy, &config);
 
     let server_handle = tokio::spawn(async move {
         Server::builder()
@@ -186,7 +202,9 @@ async fn contract_suite_passes_over_grpc() {
     });
 
     let endpoint = format!("http://{addr}");
-    let client = GrpcSettingsClient::connect(endpoint).await.unwrap();
+    let client = GrpcSettingsClient::connect_with_config(endpoint, config, Some(token.to_owned()))
+        .await
+        .unwrap();
     assert_eq!(client.transport_name(), "grpc");
     run_contract_suite(&client).await;
 
@@ -432,7 +450,23 @@ async fn memory_contract_suite_passes_over_grpc() {
     let incoming = TcpListenerStream::new(listener);
 
     let (tx, rx) = oneshot::channel::<()>();
-    let svc = GrpcMemoryServer::new(backend).into_service();
+    let token = "contract-test-memory-bearer-token-0123456789ab";
+    let policy = Arc::new(
+        GrpcAuthPolicy::new(vec![(
+            token.to_owned(),
+            CallerIdentity {
+                service_id: "contract-test".to_owned(),
+                actor_id: "owner".to_owned(),
+                guild_scope: None,
+            },
+        )])
+        .unwrap(),
+    );
+    let config = GrpcTransportConfig {
+        allow_insecure_plaintext: true,
+        ..GrpcTransportConfig::default()
+    };
+    let svc = GrpcMemoryServer::new(backend).into_service_with_auth(policy, &config);
 
     let server_handle = tokio::spawn(async move {
         Server::builder()
@@ -445,7 +479,9 @@ async fn memory_contract_suite_passes_over_grpc() {
     });
 
     let endpoint = format!("http://{addr}");
-    let client = GrpcMemoryClient::connect(endpoint).await.unwrap();
+    let client = GrpcMemoryClient::connect_with_config(endpoint, config, Some(token.to_owned()))
+        .await
+        .unwrap();
     assert_eq!(client.transport_name(), "grpc");
     run_memory_contract_suite(&client).await;
 

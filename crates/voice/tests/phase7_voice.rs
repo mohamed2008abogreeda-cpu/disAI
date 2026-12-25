@@ -1,6 +1,6 @@
 use service_api::{
-    AudioSegmentReq, GrpcVoiceClient, GrpcVoiceServer, InProcessVoiceClient, JoinVoiceReq,
-    SpeakTextReq, VoiceClient, VoiceStudioDto,
+    AudioSegmentReq, CallerIdentity, GrpcAuthPolicy, GrpcTransportConfig, GrpcVoiceClient,
+    GrpcVoiceServer, InProcessVoiceClient, JoinVoiceReq, SpeakTextReq, VoiceClient, VoiceStudioDto,
 };
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -160,7 +160,23 @@ async fn voice_contract_passes_in_process_and_over_grpc() {
     let grpc_svc = Arc::new(VoiceService::with_fakes(2, true));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = GrpcVoiceServer::new(grpc_svc).into_service();
+    let token = "phase7-voice-test-bearer-token-0123456789abcdef";
+    let policy = Arc::new(
+        GrpcAuthPolicy::new(vec![(
+            token.to_owned(),
+            CallerIdentity {
+                service_id: "phase7-test".to_owned(),
+                actor_id: "owner".to_owned(),
+                guild_scope: None,
+            },
+        )])
+        .unwrap(),
+    );
+    let config = GrpcTransportConfig {
+        allow_insecure_plaintext: true,
+        ..GrpcTransportConfig::default()
+    };
+    let server = GrpcVoiceServer::new(grpc_svc).into_service_with_auth(policy, &config);
     let handle = tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(server)
@@ -168,9 +184,13 @@ async fn voice_contract_passes_in_process_and_over_grpc() {
             .await;
     });
 
-    let grpc_client = GrpcVoiceClient::connect(format!("http://{addr}"))
-        .await
-        .unwrap();
+    let grpc_client = GrpcVoiceClient::connect_with_config(
+        format!("http://{addr}"),
+        config,
+        Some(token.to_owned()),
+    )
+    .await
+    .unwrap();
     run_voice_contract_suite(&grpc_client, "grpc").await;
     handle.abort();
 }
