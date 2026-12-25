@@ -6,7 +6,7 @@
 use crate::MemoryError;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use storage::{GuildMemoryPolicyRecord, MemoryEntryRecord, ProfileCardRecord, SecretCipher};
@@ -18,6 +18,7 @@ pub const BACKUP_KEY_ENV: &str = "FLEET_BACKUP_KEY";
 
 const BACKUP_FORMAT_MAGIC: &[u8; 4] = b"FLBK";
 const BACKUP_FORMAT_VERSION: u8 = 1;
+const MAX_DRIVE_LIST_PAGES: usize = 1000;
 
 /// Client-side AES-256-GCM backup cipher whose key never leaves memory or enters Drive.
 #[derive(Clone)]
@@ -306,6 +307,8 @@ struct DriveFileObj {
 #[derive(Deserialize)]
 struct DriveListResp {
     files: Vec<DriveFileObj>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
 }
 
 #[async_trait]
@@ -391,50 +394,86 @@ impl ArchiveStore for GoogleDriveArchiveStore {
     }
 
     async fn list_backups(&self) -> Result<Vec<BackupRemoteMeta>, MemoryError> {
+        let raw_folder_id = self.folder_id.as_deref().ok_or_else(|| {
+            MemoryError::Backup(
+                "Drive folder_id must be configured before listing backups".to_owned(),
+            )
+        })?;
+        if raw_folder_id.chars().any(|ch| ch.is_ascii_control()) {
+            return Err(MemoryError::Backup(
+                "Drive folder_id must not contain ASCII control characters".to_owned(),
+            ));
+        }
+        let folder_id = raw_folder_id.trim();
+        if folder_id.is_empty() {
+            return Err(MemoryError::Backup(
+                "Drive folder_id must not be empty before listing backups".to_owned(),
+            ));
+        }
+
         let token = self.token()?;
-        let mut url = format!(
-            "{}/files?fields=files(id,name,size)&orderBy=createdTime%20desc",
+        let escaped = escape_drive_query_literal(folder_id);
+        let query = format!("'{escaped}' in parents and trashed = false");
+        let encoded_query = percent_encode_query_value(&query);
+        let base_url = format!(
+            "{}/files?fields=nextPageToken,files(id,name,size)&orderBy=createdTime%20desc&q={encoded_query}",
             self.api_base
         );
-        if let Some(folder_id) = self
-            .folder_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let escaped = escape_drive_query_literal(folder_id);
-            let query = format!("'{escaped}' in parents and trashed = false");
-            let encoded = percent_encode_query_value(&query);
-            url.push_str("&q=");
-            url.push_str(&encoded);
-        }
-        let resp = self
-            .client
-            .get(url)
-            .bearer_auth(token.as_str())
-            .send()
-            .await
-            .map_err(|e| MemoryError::Backup(format!("Drive list failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Err(MemoryError::Backup(format!(
-                "Drive list returned HTTP {}",
-                resp.status()
-            )));
-        }
-        let parsed: DriveListResp = resp
-            .json()
-            .await
-            .map_err(|e| MemoryError::Backup(format!("invalid Drive list response: {e}")))?;
-        Ok(parsed
-            .files
-            .into_iter()
-            .map(|f| BackupRemoteMeta {
+
+        let mut all_files = Vec::new();
+        let mut page_token: Option<String> = None;
+        let mut seen_tokens: HashSet<String> = HashSet::new();
+
+        for _ in 0..MAX_DRIVE_LIST_PAGES {
+            let url = match page_token.as_deref() {
+                Some(tok) => {
+                    let encoded_tok = percent_encode_query_value(tok);
+                    format!("{base_url}&pageToken={encoded_tok}")
+                }
+                None => base_url.clone(),
+            };
+            let resp = self
+                .client
+                .get(&url)
+                .bearer_auth(token.as_str())
+                .send()
+                .await
+                .map_err(|e| MemoryError::Backup(format!("Drive list failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(MemoryError::Backup(format!(
+                    "Drive list returned HTTP {}",
+                    resp.status()
+                )));
+            }
+            let parsed: DriveListResp = resp
+                .json()
+                .await
+                .map_err(|e| MemoryError::Backup(format!("invalid Drive list response: {e}")))?;
+
+            all_files.extend(parsed.files.into_iter().map(|f| BackupRemoteMeta {
                 remote_id: f.id,
                 filename: f.name.unwrap_or_default(),
                 size_bytes: f.size.and_then(|s| s.parse().ok()).unwrap_or(0),
                 created_at_unix: 0,
-            })
-            .collect())
+            }));
+
+            match parsed.next_page_token.filter(|t| !t.is_empty()) {
+                Some(next) => {
+                    if !seen_tokens.insert(next.clone()) {
+                        return Err(MemoryError::Backup(
+                            "Drive list pagination loop detected: repeated nextPageToken"
+                                .to_owned(),
+                        ));
+                    }
+                    page_token = Some(next);
+                }
+                None => return Ok(all_files),
+            }
+        }
+
+        Err(MemoryError::Backup(format!(
+            "Drive list exceeded maximum page limit ({MAX_DRIVE_LIST_PAGES})"
+        )))
     }
 
     async fn delete_backup(&self, remote_id: &str) -> Result<(), MemoryError> {

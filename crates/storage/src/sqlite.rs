@@ -1684,6 +1684,10 @@ impl StoragePort for SqliteStorage {
         ids: &[String],
         processed_at_unix: i64,
     ) -> Result<u64, StorageError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
         let mut updated = 0u64;
         for id in ids {
             let res = sqlx::query(
@@ -1692,11 +1696,12 @@ impl StoragePort for SqliteStorage {
             )
             .bind(id)
             .bind(processed_at_unix)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .map_err(map_sqlx_err)?;
             updated += res.rows_affected();
         }
+        tx.commit().await.map_err(map_sqlx_err)?;
         Ok(updated)
     }
 

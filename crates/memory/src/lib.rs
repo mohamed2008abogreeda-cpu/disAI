@@ -1070,7 +1070,8 @@ impl MemoryService {
         user_id: &str,
         actor_id: &str,
     ) -> Result<ForgetMeRes, MemoryError> {
-        if user_id.trim().is_empty() {
+        let user_id = user_id.trim();
+        if user_id.is_empty() {
             return Err(MemoryError::InvalidArgument(
                 "user_id must not be empty".to_owned(),
             ));
@@ -1117,13 +1118,17 @@ impl MemoryService {
         let pending_purges = self.storage.list_pending_backup_purges().await?;
         let purged_users: Vec<String> = pending_purges
             .iter()
-            .map(|p| p.user_id.clone())
+            .map(|p| p.user_id.trim().to_owned())
+            .filter(|id| !id.is_empty())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
         let mut excluded_users: HashSet<String> = purged_users.iter().cloned().collect();
         for user_id in self.storage.list_forgotten_user_ids().await? {
-            excluded_users.insert(user_id);
+            let trimmed = user_id.trim();
+            if !trimmed.is_empty() {
+                excluded_users.insert(trimmed.to_owned());
+            }
         }
 
         let mut memories = self
@@ -1134,8 +1139,8 @@ impl MemoryService {
         let guild_policies = self.storage.list_guild_memory_policies().await?;
 
         if !excluded_users.is_empty() {
-            memories.retain(|m| !excluded_users.contains(&m.source_user_id));
-            profiles.retain(|p| !excluded_users.contains(&p.user_id));
+            memories.retain(|m| !excluded_users.contains(m.source_user_id.trim()));
+            profiles.retain(|p| !excluded_users.contains(p.user_id.trim()));
         }
 
         let item_count = i64::try_from(memories.len() + profiles.len()).unwrap_or(i64::MAX);
@@ -1260,7 +1265,8 @@ impl MemoryService {
             .await?;
 
         if let Some(err_msg) = rotation_error_msg {
-            self.logs
+            let log_err_suffix = match self
+                .logs
                 .record_error(
                     NewErrorEntry {
                         service: DESCRIPTOR.name.to_owned(),
@@ -1272,9 +1278,13 @@ impl MemoryService {
                     },
                     &[],
                 )
-                .await?;
+                .await
+            {
+                Ok(_) => String::new(),
+                Err(log_err) => format!("; additionally failed to record error log: {log_err}"),
+            };
             return Err(MemoryError::Backup(format!(
-                "backup uploaded, but purge rotation incomplete (purges kept pending): {err_msg}"
+                "backup uploaded, but purge rotation incomplete (purges kept pending): {err_msg}{log_err_suffix}"
             )));
         }
 
@@ -1300,10 +1310,14 @@ impl MemoryService {
             .list_pending_backup_purges()
             .await?
             .into_iter()
-            .map(|p| p.user_id)
+            .map(|p| p.user_id.trim().to_owned())
+            .filter(|id| !id.is_empty())
             .collect();
         for user_id in self.storage.list_forgotten_user_ids().await? {
-            forgotten_users.insert(user_id);
+            let trimmed = user_id.trim();
+            if !trimmed.is_empty() {
+                forgotten_users.insert(trimmed.to_owned());
+            }
         }
 
         let mut restored_guild_policies = 0usize;
@@ -1315,8 +1329,9 @@ impl MemoryService {
         let mut skipped_user_ids = HashSet::new();
         let mut restored_profiles = 0usize;
         for profile in snapshot.profiles {
-            if forgotten_users.contains(&profile.user_id) {
-                skipped_user_ids.insert(profile.user_id);
+            let trimmed_user_id = profile.user_id.trim();
+            if forgotten_users.contains(trimmed_user_id) {
+                skipped_user_ids.insert(trimmed_user_id.to_owned());
                 continue;
             }
             self.storage.upsert_profile_card(&profile).await?;
@@ -1325,8 +1340,9 @@ impl MemoryService {
 
         let mut restored_memories = 0usize;
         for mem in snapshot.memories {
-            if forgotten_users.contains(&mem.source_user_id) {
-                skipped_user_ids.insert(mem.source_user_id);
+            let trimmed_user_id = mem.source_user_id.trim();
+            if forgotten_users.contains(trimmed_user_id) {
+                skipped_user_ids.insert(trimmed_user_id.to_owned());
                 continue;
             }
             self.storage.upsert_memory_entry(&mem).await?;
