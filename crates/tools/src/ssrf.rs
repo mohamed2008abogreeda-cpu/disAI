@@ -39,37 +39,55 @@ pub struct ParsedUrl {
     pub raw: String,
 }
 
+fn is_forbidden_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
+}
+
 fn parse_port(raw_port: &str) -> Result<u16, SsrfError> {
     if raw_port.is_empty() || !raw_port.bytes().all(|b| b.is_ascii_digit()) {
         return Err(SsrfError::InvalidUrl(format!("invalid port '{raw_port}'")));
     }
-    raw_port
+    let port = raw_port
         .parse::<u16>()
-        .map_err(|_| SsrfError::InvalidUrl(format!("invalid port '{raw_port}'")))
+        .map_err(|_| SsrfError::InvalidUrl(format!("invalid port '{raw_port}'")))?;
+    if port == 0 {
+        return Err(SsrfError::InvalidUrl("port 0 is not allowed".to_owned()));
+    }
+    Ok(port)
 }
 
 /// Validates and parses an HTTP/HTTPS URL without performing DNS resolution.
 pub fn parse_http_url(raw: &str) -> Result<ParsedUrl, SsrfError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.is_empty() {
         return Err(SsrfError::InvalidUrl("empty URL".to_owned()));
     }
-    if trimmed
-        .bytes()
-        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || is_forbidden_format_char(c))
     {
         return Err(SsrfError::InvalidUrl(
-            "URL contains whitespace or control characters".to_owned(),
+            "URL contains whitespace, control, or format characters".to_owned(),
         ));
     }
-    if trimmed.contains('\\') {
+    if raw.contains('\\') {
         return Err(SsrfError::InvalidUrl(
             "backslash ('\\') is not allowed in URLs".to_owned(),
         ));
     }
-    let Some((scheme_raw, rest)) = trimmed.split_once("://") else {
+    let Some((scheme_raw, rest)) = raw.split_once("://") else {
         return Err(SsrfError::InvalidUrl("missing '://'".to_owned()));
     };
+    if !scheme_raw.is_ascii() {
+        return Err(SsrfError::InvalidUrl(
+            "non-ASCII characters are not allowed in URL scheme".to_owned(),
+        ));
+    }
     let scheme = scheme_raw.to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
         return Err(SsrfError::BlockedScheme(scheme));
@@ -77,6 +95,11 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedUrl, SsrfError> {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
         return Err(SsrfError::InvalidUrl("missing host".to_owned()));
+    }
+    if !authority.is_ascii() {
+        return Err(SsrfError::InvalidUrl(
+            "non-ASCII characters are not allowed in URL host or port".to_owned(),
+        ));
     }
     if authority.contains('@') {
         return Err(SsrfError::InvalidUrl(
@@ -128,7 +151,7 @@ pub fn parse_http_url(raw: &str) -> Result<ParsedUrl, SsrfError> {
         scheme,
         host,
         port,
-        raw: trimmed.to_owned(),
+        raw: raw.to_owned(),
     })
 }
 
@@ -156,6 +179,8 @@ fn is_blocked_ipv4(ip: Ipv4Addr) -> bool {
         || octets[0] == 0
         // 100.64.0.0/10 (Carrier-grade NAT / Tailscale)
         || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        // 192.0.0.0/24 (IETF Protocol Assignments, RFC 6890)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
         // 198.18.0.0/15 (Benchmarking)
         || (octets[0] == 198 && (18..=19).contains(&octets[1]))
         // 240.0.0.0/4 (Reserved)
@@ -170,6 +195,8 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         // IPv4-mapped ::ffff:0:0/96 (fail closed)
         || ip.to_ipv4_mapped().is_some()
+        // IPv4-translated ::ffff:0:0:0/96 (RFC 2765)
+        || segs[0..6] == [0, 0, 0, 0, 0xffff, 0]
         // IPv4-compatible deprecated ::/96
         || segs[0..6] == [0, 0, 0, 0, 0, 0]
         // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
@@ -180,14 +207,23 @@ fn is_blocked_ipv6(ip: Ipv6Addr) -> bool {
         || segs[0..4] == [0x0100, 0, 0, 0]
         // Teredo 2001:0000::/32 (RFC 4380)
         || (segs[0] == 0x2001 && segs[1] == 0x0000)
+        // Benchmarking 2001:2::/48 (RFC 5180)
+        || (segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000)
+        // ORCHID 2001:10::/28 & ORCHIDv2 2001:20::/28
+        || (segs[0] == 0x2001
+            && ((segs[1] & 0xfff0) == 0x0010 || (segs[1] & 0xfff0) == 0x0020))
         // Documentation 2001:db8::/32
         || (segs[0] == 0x2001 && segs[1] == 0x0db8)
         // 6to4 2002::/16 (RFC 3056)
         || segs[0] == 0x2002
+        // Documentation 3fff::/20 (RFC 9637)
+        || (segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000)
         // Unique local address fc00::/7
         || (segs[0] & 0xfe00) == 0xfc00
         // Link-local fe80::/10
         || (segs[0] & 0xffc0) == 0xfe80
+        // Deprecated site-local fec0::/10 (RFC 3879)
+        || (segs[0] & 0xffc0) == 0xfec0
 }
 
 #[must_use]
@@ -293,28 +329,36 @@ fn normalize_path(path: &str) -> String {
 }
 
 fn resolve_redirect_url(base: &ParsedUrl, location: &str) -> Result<String, SsrfError> {
-    let trimmed = location.trim();
-    if trimmed.is_empty() {
+    if location.is_empty() {
         return Err(SsrfError::InvalidUrl("empty redirect Location".to_owned()));
     }
-    if trimmed.contains('\\')
-        || trimmed
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    if location.contains('\\')
+        || location
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_forbidden_format_char(c))
     {
         return Err(SsrfError::InvalidUrl(
             "invalid characters in redirect Location".to_owned(),
         ));
     }
-    if has_scheme_prefix(trimmed) {
-        return Ok(trimmed.to_owned());
+    if has_scheme_prefix(location) {
+        if base.scheme == "https"
+            && location
+                .split_once(':')
+                .is_some_and(|(target_scheme, _)| target_scheme.eq_ignore_ascii_case("http"))
+        {
+            return Err(SsrfError::InvalidUrl(
+                "https to http redirect downgrade blocked".to_owned(),
+            ));
+        }
+        return Ok(location.to_owned());
     }
-    if trimmed.starts_with("//") {
-        return Ok(format!("{}:{trimmed}", base.scheme));
+    if location.starts_with("//") {
+        return Ok(format!("{}:{location}", base.scheme));
     }
     let origin = format_origin(base);
-    if trimmed.starts_with('/') {
-        return Ok(format!("{origin}{trimmed}"));
+    if location.starts_with('/') {
+        return Ok(format!("{origin}{location}"));
     }
     let base_tail = extract_after_authority(&base.raw);
     let base_without_fragment = base_tail.split('#').next().unwrap_or(base_tail);
@@ -322,19 +366,19 @@ fn resolve_redirect_url(base: &ParsedUrl, location: &str) -> Result<String, Ssrf
         .split('?')
         .next()
         .unwrap_or(base_without_fragment);
-    if trimmed.starts_with('?') {
-        return Ok(format!("{origin}{base_path}{trimmed}"));
+    if location.starts_with('?') {
+        return Ok(format!("{origin}{base_path}{location}"));
     }
-    if trimmed.starts_with('#') {
-        return Ok(format!("{origin}{base_without_fragment}{trimmed}"));
+    if location.starts_with('#') {
+        return Ok(format!("{origin}{base_without_fragment}{location}"));
     }
     let dir = match base_path.rfind('/') {
         Some(idx) => &base_path[..=idx],
         None => "/",
     };
-    let (rel_path, suffix) = match trimmed.find(['?', '#']) {
-        Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
-        None => (trimmed, ""),
+    let (rel_path, suffix) = match location.find(['?', '#']) {
+        Some(idx) => (&location[..idx], &location[idx..]),
+        None => (location, ""),
     };
     let merged = normalize_path(&format!("{dir}{rel_path}"));
     Ok(format!("{origin}{merged}{suffix}"))
@@ -394,7 +438,8 @@ impl SsrfGuard {
         let parsed = parse_http_url(raw_url)?;
         validate_host_literal(&parsed.host)?;
 
-        let resolved_ips = if let Ok(ip) = parsed.host.parse::<IpAddr>() {
+        let normalized_host = parsed.host.trim_end_matches('.');
+        let resolved_ips = if let Ok(ip) = normalized_host.parse::<IpAddr>() {
             if is_blocked_ip(ip) {
                 return Err(SsrfError::BlockedIp(ip));
             }

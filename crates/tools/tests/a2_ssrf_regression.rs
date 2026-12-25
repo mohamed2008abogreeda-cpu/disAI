@@ -335,3 +335,150 @@ async fn truncates_oversized_response_body_on_utf8_boundary() {
     assert!(body.len() <= 5);
     assert_eq!(body, "مر");
 }
+
+#[tokio::test]
+async fn rejects_ipv4_translated_and_special_reserved_ip_ranges() {
+    let blocked_ips = [
+        "::ffff:0:127.0.0.1",
+        "::ffff:0:169.254.169.254",
+        "fec0::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "3fff::1",
+        "3fff:0fff::1",
+        "192.0.0.1",
+    ];
+    for raw_ip in blocked_ips {
+        let ip: IpAddr = raw_ip.parse().unwrap();
+        assert!(
+            is_blocked_ip(ip),
+            "expected is_blocked_ip({raw_ip}) to return true"
+        );
+    }
+
+    let guard = SsrfGuard::default();
+    let dns = default_dns();
+    let blocked_urls = [
+        "http://[::ffff:0:127.0.0.1]/",
+        "http://[::ffff:0:169.254.169.254]/",
+        "http://[fec0::1]/",
+        "http://192.0.0.1/",
+        "http://127.0.0.1./",
+    ];
+    for url in blocked_urls {
+        let res = guard.validate_url(url, &dns).await;
+        assert!(
+            matches!(res, Err(SsrfError::BlockedIp(_))),
+            "expected BlockedIp for {url}, got {res:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejects_unicode_control_whitespace_and_homoglyph_hosts() {
+    let guard = SsrfGuard::default();
+    let dns = default_dns();
+
+    let bad_urls = [
+        "http://127\u{FF0E}0\u{FF0E}0\u{FF0E}1/",
+        "http://\u{FF11}\u{FF12}\u{FF17}.0.0.1/",
+        "http://local\u{200B}host/",
+        "http://public.example/\u{0085}foo",
+        "http://public.example/\r\n",
+    ];
+    for url in bad_urls {
+        let res = guard.validate_url(url, &dns).await;
+        assert!(
+            res.is_err(),
+            "expected SSRF guard to reject {url:?}, got {res:?}"
+        );
+    }
+
+    // Non-ASCII UTF-8 paths remain allowed when scheme and authority are ASCII.
+    let arabic_path = "https://public.example/بحث?q=مرحبا";
+    let parsed = parse_http_url(arabic_path);
+    assert!(
+        parsed.is_ok(),
+        "expected valid ASCII host with Arabic UTF-8 path to be allowed, got {parsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn rejects_port_zero() {
+    let res = parse_http_url("http://public.example:0/");
+    assert_eq!(
+        res,
+        Err(SsrfError::InvalidUrl("port 0 is not allowed".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn validates_trailing_dot_public_ipv4_literal_without_dns() {
+    let guard = SsrfGuard::default();
+    let dns = default_dns();
+
+    let (_, ips) = guard
+        .validate_url_with_ips("http://93.184.216.34./", &dns)
+        .await
+        .expect("public IPv4 with trailing dot should validate without DNS");
+    assert_eq!(ips, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
+}
+
+#[tokio::test]
+async fn rejects_unsafe_redirect_locations_and_https_downgrade() {
+    let guard = SsrfGuard::default();
+    let dns = default_dns();
+    let http = FakeHttp(HashMap::from([
+        (
+            "https://public.example/nel".to_owned(),
+            HttpHopResponse {
+                status: 302,
+                location: Some("/foo\u{0085}bar".to_owned()),
+                body: String::new(),
+            },
+        ),
+        (
+            "https://public.example/crlf".to_owned(),
+            HttpHopResponse {
+                status: 302,
+                location: Some("/foo\r\n".to_owned()),
+                body: String::new(),
+            },
+        ),
+        (
+            "https://public.example/a".to_owned(),
+            HttpHopResponse {
+                status: 302,
+                location: Some("http://public.example/b".to_owned()),
+                body: String::new(),
+            },
+        ),
+    ]));
+
+    let nel = guard
+        .safe_fetch("https://public.example/nel", &dns, &http)
+        .await;
+    assert!(
+        matches!(nel, Err(SsrfError::InvalidUrl(_))),
+        "expected InvalidUrl for NEL in Location, got {nel:?}"
+    );
+
+    let crlf = guard
+        .safe_fetch("https://public.example/crlf", &dns, &http)
+        .await;
+    assert!(
+        matches!(crlf, Err(SsrfError::InvalidUrl(_))),
+        "expected InvalidUrl for CRLF in Location, got {crlf:?}"
+    );
+
+    let downgrade = guard
+        .safe_fetch("https://public.example/a", &dns, &http)
+        .await;
+    assert_eq!(
+        downgrade,
+        Err(SsrfError::InvalidUrl(
+            "https to http redirect downgrade blocked".to_owned()
+        ))
+    );
+}
