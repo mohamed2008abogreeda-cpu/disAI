@@ -24,10 +24,30 @@ trap cleanup EXIT HUP INT TERM
 
 is_valid_sha256() {
   val="$1"
-  case "$val" in
-    *[!0-9a-f]*|"") return 1 ;;
-  esac
+  (
+    LC_ALL=C
+    export LC_ALL
+    case "$val" in
+      *[!0-9a-f]*|"") exit 1 ;;
+    esac
+  ) || return 1
   [ "${#val}" -eq 64 ]
+}
+
+is_valid_version() {
+  ver="$1"
+  [ -n "$ver" ] || return 1
+  ver_lower="$(LC_ALL=C printf '%s' "$ver" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$ver_lower" in
+    latest) return 1 ;;
+  esac
+  (
+    LC_ALL=C
+    export LC_ALL
+    case "$ver" in
+      *..*|*[!A-Za-z0-9._+-]*) exit 1 ;;
+    esac
+  )
 }
 
 is_https_url() {
@@ -38,8 +58,10 @@ is_https_url() {
 }
 
 is_pinned_url() {
-  case "$1" in
-    */latest/*|*/latest) return 1 ;;
+  lower="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$lower" in
+    */latest/*|*/latest|*/latest\?*|*/latest#*|\
+    *\?*/latest*|*#*/latest*) return 1 ;;
     *) return 0 ;;
   esac
 }
@@ -48,9 +70,9 @@ download_file() {
   src_url="$1"
   dest_path="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$src_url" -o "$dest_path"
+    curl --proto '=https' --proto-redir '=https' -fsSL -o "$dest_path" -- "$src_url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest_path" "$src_url"
+    wget --https-only -qO "$dest_path" -- "$src_url"
   else
     echo "[fleet-boot] ERROR: neither curl nor wget is available" >&2
     return 1
@@ -62,12 +84,10 @@ if [ "${FLEET_AUTO_UPDATE:-0}" = "1" ]; then
   BINARY_URL="${FLEET_BINARY_URL:-}"
 
   if [ -n "$VERSION" ]; then
-    case "$VERSION" in
-      latest|Latest|LATEST|*/*|*..*|*[[:space:]]*)
-        echo "[fleet-boot] ERROR: FLEET_VERSION must be a pinned release tag, got '$VERSION'" >&2
-        exit 1
-        ;;
-    esac
+    if ! is_valid_version "$VERSION"; then
+      echo "[fleet-boot] ERROR: FLEET_VERSION must be a pinned release tag, got '$VERSION'" >&2
+      exit 1
+    fi
   fi
 
   if [ -z "$BINARY_URL" ]; then

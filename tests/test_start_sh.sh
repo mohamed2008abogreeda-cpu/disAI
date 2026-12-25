@@ -36,6 +36,7 @@ setup_case() {
   WORKDIR="$CASE_DIR/work"
   STUB_BIN="$CASE_DIR/bin"
   CURL_LOG="$CASE_DIR/curl.log"
+  CURL_ARGS_LOG="$CASE_DIR/curl.args.log"
   WGET_LOG="$CASE_DIR/wget.log"
   SHA_LOG="$CASE_DIR/sha256sum.log"
   MARKER_FILE="$CASE_DIR/marker.log"
@@ -44,6 +45,7 @@ setup_case() {
 
   mkdir -p "$WORKDIR" "$STUB_BIN"
   : > "$CURL_LOG"
+  : > "$CURL_ARGS_LOG"
   : > "$WGET_LOG"
   : > "$SHA_LOG"
   : > "$MARKER_FILE"
@@ -67,6 +69,9 @@ EOF
   cat > "$STUB_BIN/curl" <<'EOF'
 #!/bin/sh
 set -eu
+if [ -n "${STUB_CURL_ARGS_LOG:-}" ]; then
+  echo "$*" >> "$STUB_CURL_ARGS_LOG"
+fi
 out_file=""
 url=""
 while [ "$#" -gt 0 ]; do
@@ -74,6 +79,9 @@ while [ "$#" -gt 0 ]; do
     -o|--output)
       shift
       out_file="${1:-}"
+      ;;
+    --proto|--proto-redir)
+      shift
       ;;
     -*)
       ;;
@@ -160,6 +168,7 @@ run_start_sh() {
       -u FLEET_BINARY_SHA256 -u FLEET_SHA256_URL \
       PATH="$STUB_BIN:$PATH" \
       STUB_CURL_LOG="$CURL_LOG" \
+      STUB_CURL_ARGS_LOG="$CURL_ARGS_LOG" \
       STUB_WGET_LOG="$WGET_LOG" \
       STUB_SHA_LOG="$SHA_LOG" \
       STUB_MARKER_FILE="$MARKER_FILE" \
@@ -275,6 +284,105 @@ elif ! grep -q "NEW_FLEET_RAN" "$MARKER_FILE"; then
   fail "case5_pinned_matching_sha_succeeds" "verified new ./fleet binary was not executed"
 else
   pass "case5_pinned_matching_sha_succeeds (checksum verified and new binary ran)"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 6: /latest?query and /latest#fragment URLs must fail closed.
+# ---------------------------------------------------------------------------
+case6_ok=1
+case6_err=""
+for bad_url in \
+  "https://example.invalid/releases/latest?foo=bar" \
+  "https://example.invalid/releases/latest#frag"; do
+  setup_case "case6_refuse_latest_query_and_fragment"
+  run_start_sh \
+    FLEET_AUTO_UPDATE=1 \
+    FLEET_BINARY_URL="$bad_url" \
+    FLEET_BINARY_SHA256="$EXPECTED_SHA" \
+    STUB_CURL_FAIL_ALL=0 \
+    STUB_COMPUTED_SHA="$EXPECTED_SHA" \
+    STUB_REMOTE_SHA_CONTENT="$EXPECTED_SHA"
+  if [ "$rc" -eq 0 ]; then
+    case6_ok=0
+    case6_err="expected non-zero exit for $bad_url, got 0"
+    break
+  elif [ -s "$CURL_LOG" ]; then
+    case6_ok=0
+    case6_err="curl was invoked for $bad_url: $(cat "$CURL_LOG")"
+    break
+  elif [ -s "$MARKER_FILE" ]; then
+    case6_ok=0
+    case6_err="binary was executed for $bad_url: $(cat "$MARKER_FILE")"
+    break
+  fi
+done
+
+if [ "$case6_ok" -eq 1 ]; then
+  pass "case6_refuse_latest_query_and_fragment (query and fragment /latest URLs failed closed)"
+else
+  fail "case6_refuse_latest_query_and_fragment" "$case6_err"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 7: Invalid FLEET_VERSION values must fail closed under ASCII allowlist.
+# ---------------------------------------------------------------------------
+case7_ok=1
+case7_err=""
+for bad_ver in \
+  "v1.0.0?foo=bar" \
+  "v1.0.0;id" \
+  "latest"; do
+  setup_case "case7_refuse_invalid_fleet_version"
+  run_start_sh \
+    FLEET_AUTO_UPDATE=1 \
+    FLEET_VERSION="$bad_ver" \
+    FLEET_BINARY_SHA256="$EXPECTED_SHA" \
+    STUB_CURL_FAIL_ALL=0 \
+    STUB_COMPUTED_SHA="$EXPECTED_SHA" \
+    STUB_REMOTE_SHA_CONTENT="$EXPECTED_SHA"
+  if [ "$rc" -eq 0 ]; then
+    case7_ok=0
+    case7_err="expected non-zero exit for FLEET_VERSION='$bad_ver', got 0"
+    break
+  elif [ -s "$CURL_LOG" ]; then
+    case7_ok=0
+    case7_err="curl was invoked for FLEET_VERSION='$bad_ver': $(cat "$CURL_LOG")"
+    break
+  elif [ -s "$MARKER_FILE" ]; then
+    case7_ok=0
+    case7_err="binary was executed for FLEET_VERSION='$bad_ver': $(cat "$MARKER_FILE")"
+    break
+  fi
+done
+
+if [ "$case7_ok" -eq 1 ]; then
+  pass "case7_refuse_invalid_fleet_version (invalid FLEET_VERSION values failed closed)"
+else
+  fail "case7_refuse_invalid_fleet_version" "$case7_err"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 8: curl must enforce HTTPS on initial requests and redirects.
+# ---------------------------------------------------------------------------
+setup_case "case8_curl_enforces_https_redirects"
+run_start_sh \
+  FLEET_AUTO_UPDATE=1 \
+  FLEET_VERSION="v0.1.0" \
+  FLEET_BINARY_URL="https://example.invalid/releases/download/v0.1.0/fleet-linux-musl" \
+  FLEET_BINARY_SHA256="$EXPECTED_SHA" \
+  STUB_CURL_FAIL_ALL=0 \
+  STUB_CURL_FAIL_SHA=0 \
+  STUB_COMPUTED_SHA="$EXPECTED_SHA" \
+  STUB_REMOTE_SHA_CONTENT="$EXPECTED_SHA"
+
+if [ "$rc" -ne 0 ]; then
+  fail "case8_curl_enforces_https_redirects" "expected exit 0, got $rc (stderr: $(tr '\n' ' ' < "$ERR_LOG"))"
+elif ! grep -q -- "--proto =https" "$CURL_ARGS_LOG"; then
+  fail "case8_curl_enforces_https_redirects" "curl missing --proto =https (args: $(cat "$CURL_ARGS_LOG"))"
+elif ! grep -q -- "--proto-redir =https" "$CURL_ARGS_LOG"; then
+  fail "case8_curl_enforces_https_redirects" "curl missing --proto-redir =https (args: $(cat "$CURL_ARGS_LOG"))"
+else
+  pass "case8_curl_enforces_https_redirects (--proto =https and --proto-redir =https enforced)"
 fi
 
 echo "---"
