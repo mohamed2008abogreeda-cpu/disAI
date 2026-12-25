@@ -582,6 +582,11 @@ pub trait StoragePort: Send + Sync {
         ids: &[String],
         processed_at_unix: i64,
     ) -> Result<u64, StorageError>;
+    /// Lists all user IDs with a persistent `/forget-me` tombstone, ordered oldest first.
+    ///
+    /// Used by backup creation and restore to enforce invariant I-14 so forgotten users
+    /// are never re-exported or resurrected even after purge rotation completes.
+    async fn list_forgotten_user_ids(&self) -> Result<Vec<String>, StorageError>;
     async fn insert_backup_run(&self, run: &BackupRunRecord) -> Result<(), StorageError>;
     async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError>;
 

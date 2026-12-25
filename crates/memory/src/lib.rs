@@ -1070,7 +1070,8 @@ impl MemoryService {
         user_id: &str,
         actor_id: &str,
     ) -> Result<ForgetMeRes, MemoryError> {
-        if user_id.trim().is_empty() {
+        let user_id = user_id.trim();
+        if user_id.is_empty() {
             return Err(MemoryError::InvalidArgument(
                 "user_id must not be empty".to_owned(),
             ));
@@ -1117,10 +1118,18 @@ impl MemoryService {
         let pending_purges = self.storage.list_pending_backup_purges().await?;
         let purged_users: Vec<String> = pending_purges
             .iter()
-            .map(|p| p.user_id.clone())
+            .map(|p| p.user_id.trim().to_owned())
+            .filter(|id| !id.is_empty())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
+        let mut excluded_users: HashSet<String> = purged_users.iter().cloned().collect();
+        for user_id in self.storage.list_forgotten_user_ids().await? {
+            let trimmed = user_id.trim();
+            if !trimmed.is_empty() {
+                excluded_users.insert(trimmed.to_owned());
+            }
+        }
 
         let mut memories = self
             .storage
@@ -1129,9 +1138,9 @@ impl MemoryService {
         let mut profiles = self.storage.list_profile_cards(1_000).await?;
         let guild_policies = self.storage.list_guild_memory_policies().await?;
 
-        if !purged_users.is_empty() {
-            memories.retain(|m| !purged_users.contains(&m.source_user_id));
-            profiles.retain(|p| !purged_users.contains(&p.user_id));
+        if !excluded_users.is_empty() {
+            memories.retain(|m| !excluded_users.contains(m.source_user_id.trim()));
+            profiles.retain(|p| !excluded_users.contains(p.user_id.trim()));
         }
 
         let item_count = i64::try_from(memories.len() + profiles.len()).unwrap_or(i64::MAX);
@@ -1184,35 +1193,56 @@ impl MemoryService {
         };
 
         // Purge rotation: delete older remote backups when pending user deletions exist.
+        // Invariant I-14: never mark purges processed unless remote listing and every
+        // targeted deletion succeed, so the next backup run retries.
         let mut rotated_remote_ids = Vec::new();
+        let mut rotation_errors: Vec<String> = Vec::new();
         if !pending_purges.is_empty() {
-            if let Ok(existing_remotes) = self.archive_store.list_backups().await {
-                for remote in existing_remotes {
-                    if remote.remote_id != meta.remote_id
-                        && self
-                            .archive_store
-                            .delete_backup(&remote.remote_id)
-                            .await
-                            .is_ok()
-                    {
-                        rotated_remote_ids.push(remote.remote_id);
+            match self.archive_store.list_backups().await {
+                Ok(existing_remotes) => {
+                    for remote in existing_remotes {
+                        if remote.remote_id == meta.remote_id {
+                            continue;
+                        }
+                        match self.archive_store.delete_backup(&remote.remote_id).await {
+                            Ok(()) => rotated_remote_ids.push(remote.remote_id),
+                            Err(err) => rotation_errors
+                                .push(format!("delete '{}' failed: {err}", remote.remote_id)),
+                        }
                     }
                 }
+                Err(err) => {
+                    rotation_errors.push(format!("list backups failed: {err}"));
+                }
             }
-            let purge_ids: Vec<String> = pending_purges.iter().map(|p| p.id.clone()).collect();
-            self.storage
-                .mark_backup_purges_processed(&purge_ids, now)
-                .await?;
+
+            if rotation_errors.is_empty() {
+                let purge_ids: Vec<String> = pending_purges.iter().map(|p| p.id.clone()).collect();
+                self.storage
+                    .mark_backup_purges_processed(&purge_ids, now)
+                    .await?;
+            }
         }
+
+        let rotation_error_msg = if rotation_errors.is_empty() {
+            None
+        } else {
+            Some(rotation_errors.join("; "))
+        };
+        let status = if rotation_error_msg.is_some() {
+            "partial"
+        } else {
+            "succeeded"
+        };
 
         let run = BackupRunRecord {
             id: Uuid::new_v4().to_string(),
             remote_id: Some(meta.remote_id.clone()),
-            status: "succeeded".to_owned(),
+            status: status.to_owned(),
             item_count,
             purged_users_json: serde_json::to_string(&purged_users)
                 .unwrap_or_else(|_| "[]".to_owned()),
-            error_message: None,
+            error_message: rotation_error_msg.clone(),
             created_at_unix: now,
         };
         self.storage.insert_backup_run(&run).await?;
@@ -1221,6 +1251,7 @@ impl MemoryService {
             "remote_id": meta.remote_id,
             "item_count": item_count,
             "rotated_remote_ids": rotated_remote_ids,
+            "rotation_errors": rotation_errors,
         })
         .to_string();
         self.logs
@@ -1232,6 +1263,30 @@ impl MemoryService {
                 &[],
             )
             .await?;
+
+        if let Some(err_msg) = rotation_error_msg {
+            let log_err_suffix = match self
+                .logs
+                .record_error(
+                    NewErrorEntry {
+                        service: DESCRIPTOR.name.to_owned(),
+                        error_code: "backup_purge_rotation_incomplete".to_owned(),
+                        message: err_msg.clone(),
+                        detail_json: detail,
+                        source_guild_id: None,
+                        source_user_id: None,
+                    },
+                    &[],
+                )
+                .await
+            {
+                Ok(_) => String::new(),
+                Err(log_err) => format!("; additionally failed to record error log: {log_err}"),
+            };
+            return Err(MemoryError::Backup(format!(
+                "backup uploaded, but purge rotation incomplete (purges kept pending): {err_msg}{log_err_suffix}"
+            )));
+        }
 
         Ok(BackupCreateOutcome {
             run,
@@ -1250,13 +1305,20 @@ impl MemoryService {
         let snapshot: BackupSnapshot = serde_json::from_slice(&plaintext)
             .map_err(|e| MemoryError::Backup(format!("invalid backup payload JSON: {e}")))?;
 
-        let pending_purges: HashSet<String> = self
+        let mut forgotten_users: HashSet<String> = self
             .storage
             .list_pending_backup_purges()
             .await?
             .into_iter()
-            .map(|p| p.user_id)
+            .map(|p| p.user_id.trim().to_owned())
+            .filter(|id| !id.is_empty())
             .collect();
+        for user_id in self.storage.list_forgotten_user_ids().await? {
+            let trimmed = user_id.trim();
+            if !trimmed.is_empty() {
+                forgotten_users.insert(trimmed.to_owned());
+            }
+        }
 
         let mut restored_guild_policies = 0usize;
         for policy in snapshot.guild_policies {
@@ -1264,11 +1326,12 @@ impl MemoryService {
             restored_guild_policies += 1;
         }
 
-        let mut skipped_purged_users = 0usize;
+        let mut skipped_user_ids = HashSet::new();
         let mut restored_profiles = 0usize;
         for profile in snapshot.profiles {
-            if pending_purges.contains(&profile.user_id) {
-                skipped_purged_users += 1;
+            let trimmed_user_id = profile.user_id.trim();
+            if forgotten_users.contains(trimmed_user_id) {
+                skipped_user_ids.insert(trimmed_user_id.to_owned());
                 continue;
             }
             self.storage.upsert_profile_card(&profile).await?;
@@ -1277,12 +1340,16 @@ impl MemoryService {
 
         let mut restored_memories = 0usize;
         for mem in snapshot.memories {
-            if pending_purges.contains(&mem.source_user_id) {
+            let trimmed_user_id = mem.source_user_id.trim();
+            if forgotten_users.contains(trimmed_user_id) {
+                skipped_user_ids.insert(trimmed_user_id.to_owned());
                 continue;
             }
             self.storage.upsert_memory_entry(&mem).await?;
             restored_memories += 1;
         }
+
+        let skipped_purged_users = skipped_user_ids.len();
 
         let detail = serde_json::json!({
             "restored_memories": restored_memories,
