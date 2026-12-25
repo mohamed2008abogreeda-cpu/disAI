@@ -39,6 +39,10 @@ jobs:
               sys.exit(1)
           print("Quality bar source checks passed.")
           PY
+      - name: Run start.sh supply-chain regression tests
+        run: |
+          sh -n start.sh
+          sh tests/test_start_sh.sh
       - name: Require 'Shortcuts and compromises' section in PR body
         if: github.event_name == 'pull_request'
         env:
