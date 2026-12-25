@@ -72,7 +72,7 @@ struct Cli {
     )]
     database_url: String,
 
-    /// Enables development mode (allows starting without FLEET_MASTER_KEY and non-Secure cookies).
+    /// Enables development mode (allows ephemeral master/backup keys, in-memory archive fake, and non-Secure cookies).
     #[arg(long, env = "FLEET_DEV_MODE", default_value_t = false)]
     dev: bool,
 }
@@ -512,32 +512,123 @@ struct HealthzPayload {
     services: Vec<ServiceHealth>,
 }
 
-fn load_backup_cipher() -> anyhow::Result<BackupCipher> {
-    match std::env::var(BACKUP_KEY_ENV) {
+const GDRIVE_ACCESS_TOKEN_ENV: &str = "FLEET_GDRIVE_ACCESS_TOKEN";
+const GDRIVE_FOLDER_ID_ENV: &str = "FLEET_GDRIVE_FOLDER_ID";
+
+fn resolve_backup_cipher(
+    raw_key: Result<String, std::env::VarError>,
+    dev_mode: bool,
+) -> anyhow::Result<BackupCipher> {
+    match raw_key {
         Ok(val) if !val.trim().is_empty() => {
             BackupCipher::from_base64(&val).context("invalid FLEET_BACKUP_KEY")
         }
-        _ => {
+        Ok(_) if dev_mode => {
             warn!(
-                "{BACKUP_KEY_ENV} not set; using ephemeral backup encryption key until configured"
+                "{BACKUP_KEY_ENV} is blank in development mode; using ephemeral backup encryption key"
             );
             Ok(BackupCipher::generate_ephemeral())
+        }
+        Ok(_) => {
+            bail!("refusing to start in non-development mode with blank {BACKUP_KEY_ENV}")
+        }
+        Err(std::env::VarError::NotPresent) if dev_mode => {
+            warn!(
+                "{BACKUP_KEY_ENV} not set in development mode; using ephemeral backup encryption key"
+            );
+            Ok(BackupCipher::generate_ephemeral())
+        }
+        Err(std::env::VarError::NotPresent) => {
+            bail!("refusing to start in non-development mode without {BACKUP_KEY_ENV}")
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("{BACKUP_KEY_ENV} is not valid UTF-8")
         }
     }
 }
 
-fn load_archive_store() -> anyhow::Result<Arc<dyn ArchiveStore>> {
-    if let Ok(token) = std::env::var("FLEET_GDRIVE_ACCESS_TOKEN") {
-        if !token.trim().is_empty() {
-            let folder = std::env::var("FLEET_GDRIVE_FOLDER_ID")
-                .ok()
-                .filter(|v| !v.trim().is_empty());
-            let drive = GoogleDriveArchiveStore::new(token, folder)
-                .context("failed to initialize Google Drive archive store")?;
-            return Ok(Arc::new(drive));
+fn load_backup_cipher(dev_mode: bool) -> anyhow::Result<BackupCipher> {
+    resolve_backup_cipher(std::env::var(BACKUP_KEY_ENV), dev_mode)
+}
+
+fn resolve_archive_store(
+    raw_token: Result<String, std::env::VarError>,
+    raw_folder: Result<String, std::env::VarError>,
+    dev_mode: bool,
+) -> anyhow::Result<Arc<dyn ArchiveStore>> {
+    let token = match raw_token {
+        Ok(val) => {
+            let trimmed = val.trim().to_owned();
+            if trimmed.is_empty() {
+                if dev_mode {
+                    warn!(
+                        "{GDRIVE_ACCESS_TOKEN_ENV} is blank in development mode; using in-memory backup archive fake"
+                    );
+                    return Ok(Arc::new(InMemoryDriveFake::new()));
+                }
+                bail!(
+                    "refusing to start in non-development mode with blank {GDRIVE_ACCESS_TOKEN_ENV}"
+                );
+            }
+            trimmed
         }
-    }
-    Ok(Arc::new(InMemoryDriveFake::new()))
+        Err(std::env::VarError::NotPresent) if dev_mode => {
+            warn!(
+                "{GDRIVE_ACCESS_TOKEN_ENV} not set in development mode; using in-memory backup archive fake"
+            );
+            return Ok(Arc::new(InMemoryDriveFake::new()));
+        }
+        Err(std::env::VarError::NotPresent) => {
+            bail!("refusing to start in non-development mode without {GDRIVE_ACCESS_TOKEN_ENV}");
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("{GDRIVE_ACCESS_TOKEN_ENV} is not valid UTF-8")
+        }
+    };
+
+    let folder = match raw_folder {
+        Ok(val) => {
+            let trimmed = val.trim().to_owned();
+            if trimmed.is_empty() {
+                if dev_mode {
+                    warn!(
+                        "{GDRIVE_FOLDER_ID_ENV} is blank in development mode; using unscoped Google Drive archive store"
+                    );
+                    None
+                } else {
+                    bail!(
+                        "refusing to start in non-development mode with blank {GDRIVE_FOLDER_ID_ENV}"
+                    );
+                }
+            } else {
+                Some(trimmed)
+            }
+        }
+        Err(std::env::VarError::NotPresent) if dev_mode => {
+            warn!(
+                "{GDRIVE_FOLDER_ID_ENV} not set in development mode; using unscoped Google Drive archive store"
+            );
+            None
+        }
+        Err(std::env::VarError::NotPresent) => {
+            bail!("refusing to start in non-development mode without {GDRIVE_FOLDER_ID_ENV}");
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("{GDRIVE_FOLDER_ID_ENV} is not valid UTF-8")
+        }
+    };
+
+    let drive = GoogleDriveArchiveStore::new(token, folder)
+        .context("failed to initialize Google Drive archive store")?;
+    Ok(Arc::new(drive))
+}
+
+fn load_archive_store(dev_mode: bool) -> anyhow::Result<Arc<dyn ArchiveStore>> {
+    resolve_archive_store(
+        std::env::var(GDRIVE_ACCESS_TOKEN_ENV),
+        std::env::var(GDRIVE_FOLDER_ID_ENV),
+        dev_mode,
+    )
 }
 
 fn load_master_cipher(dev_mode: bool) -> anyhow::Result<SecretCipher> {
@@ -622,8 +713,8 @@ async fn init_state(
         AuthConfig::default(),
     ));
     let logs_backend = Arc::new(LogsAuditService::new(Arc::clone(&storage)));
-    let archive_store = load_archive_store()?;
-    let backup_cipher = load_backup_cipher()?;
+    let archive_store = load_archive_store(dev_mode)?;
+    let backup_cipher = load_backup_cipher(dev_mode)?;
     let memory_backend = Arc::new(MemoryService::new(
         Arc::clone(&storage),
         Arc::clone(&logs_backend),
@@ -955,6 +1046,148 @@ mod tests {
         std::env::remove_var(MASTER_KEY_ENV);
         assert!(load_master_cipher(false).is_err());
         assert!(load_master_cipher(true).is_ok());
+    }
+
+    #[test]
+    fn resolve_backup_cipher_enforces_non_dev_fail_closed() {
+        let valid_key = SecretCipher::generate_key_base64().as_str().to_owned();
+
+        assert!(resolve_backup_cipher(Ok(valid_key.clone()), false).is_ok());
+        assert!(resolve_backup_cipher(Ok(valid_key), true).is_ok());
+
+        let missing_err = resolve_backup_cipher(Err(std::env::VarError::NotPresent), false)
+            .unwrap_err()
+            .to_string();
+        assert!(missing_err.contains(BACKUP_KEY_ENV));
+        assert!(resolve_backup_cipher(Err(std::env::VarError::NotPresent), true).is_ok());
+
+        let blank_err = resolve_backup_cipher(Ok("   ".to_owned()), false)
+            .unwrap_err()
+            .to_string();
+        assert!(blank_err.contains(BACKUP_KEY_ENV));
+        assert!(resolve_backup_cipher(Ok("   ".to_owned()), true).is_ok());
+
+        let invalid_non_dev = resolve_backup_cipher(Ok("not-valid-base64!!!".to_owned()), false)
+            .unwrap_err()
+            .to_string();
+        assert!(invalid_non_dev.contains(BACKUP_KEY_ENV));
+        assert!(resolve_backup_cipher(Ok("not-valid-base64!!!".to_owned()), true).is_err());
+    }
+
+    #[test]
+    fn resolve_archive_store_enforces_non_dev_fail_closed() {
+        let missing_token = resolve_archive_store(
+            Err(std::env::VarError::NotPresent),
+            Ok("folder-id".to_owned()),
+            false,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(missing_token.contains(GDRIVE_ACCESS_TOKEN_ENV));
+        assert!(resolve_archive_store(
+            Err(std::env::VarError::NotPresent),
+            Err(std::env::VarError::NotPresent),
+            true,
+        )
+        .is_ok());
+
+        let blank_token =
+            resolve_archive_store(Ok("  ".to_owned()), Ok("folder-id".to_owned()), false)
+                .err()
+                .unwrap()
+                .to_string();
+        assert!(blank_token.contains(GDRIVE_ACCESS_TOKEN_ENV));
+        assert!(resolve_archive_store(
+            Ok("  ".to_owned()),
+            Err(std::env::VarError::NotPresent),
+            true
+        )
+        .is_ok());
+
+        let missing_folder = resolve_archive_store(
+            Ok("token".to_owned()),
+            Err(std::env::VarError::NotPresent),
+            false,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(missing_folder.contains(GDRIVE_FOLDER_ID_ENV));
+        assert!(resolve_archive_store(
+            Ok("token".to_owned()),
+            Err(std::env::VarError::NotPresent),
+            true,
+        )
+        .is_ok());
+
+        let blank_folder = resolve_archive_store(Ok("token".to_owned()), Ok(" ".to_owned()), false)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(blank_folder.contains(GDRIVE_FOLDER_ID_ENV));
+        assert!(resolve_archive_store(Ok("token".to_owned()), Ok(" ".to_owned()), true).is_ok());
+
+        assert!(
+            resolve_archive_store(Ok("token".to_owned()), Ok("folder-id".to_owned()), false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn resolve_backup_cipher_does_not_echo_non_unicode_secret() {
+        let canary = "canary-secret-value";
+        for dev_mode in [false, true] {
+            let Err(err) = resolve_backup_cipher(
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    canary,
+                ))),
+                dev_mode,
+            ) else {
+                panic!("non-UTF-8 backup key must return Err");
+            };
+            let msg = err.to_string();
+            assert!(msg.contains(BACKUP_KEY_ENV));
+            assert!(!msg.contains(canary), "error leaked raw env value: {msg}");
+        }
+    }
+
+    #[test]
+    fn resolve_archive_store_does_not_echo_non_unicode_secrets() {
+        let canary = "canary-secret-value";
+        for dev_mode in [false, true] {
+            let Err(token_err) = resolve_archive_store(
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    canary,
+                ))),
+                Ok("folder-id".to_owned()),
+                dev_mode,
+            ) else {
+                panic!("non-UTF-8 Drive access token must return Err");
+            };
+            let token_msg = token_err.to_string();
+            assert!(token_msg.contains(GDRIVE_ACCESS_TOKEN_ENV));
+            assert!(
+                !token_msg.contains(canary),
+                "error leaked raw env value: {token_msg}"
+            );
+
+            let Err(folder_err) = resolve_archive_store(
+                Ok("token".to_owned()),
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    canary,
+                ))),
+                dev_mode,
+            ) else {
+                panic!("non-UTF-8 Drive folder ID must return Err");
+            };
+            let folder_msg = folder_err.to_string();
+            assert!(folder_msg.contains(GDRIVE_FOLDER_ID_ENV));
+            assert!(
+                !folder_msg.contains(canary),
+                "error leaked raw env value: {folder_msg}"
+            );
+        }
     }
 
     #[tokio::test]
