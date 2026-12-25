@@ -777,8 +777,35 @@ impl AuthPermsService {
 
         let actor = self.require_account(actor_id).await?;
         let target = self.require_account(target_account_id).await?;
-        if target.is_owner && !actor.is_owner {
-            return Err(AuthError::OwnerProtected);
+        if !actor.is_owner {
+            if target.is_owner {
+                return Err(AuthError::OwnerProtected);
+            }
+            let actor_grants = self
+                .storage
+                .list_permission_grants_for_account(&actor.id)
+                .await?;
+            let target_grants = self
+                .storage
+                .list_permission_grants_for_account(&target.id)
+                .await?;
+            for tg in &target_grants {
+                if is_owner_only_permission(&tg.permission) {
+                    return Err(AuthError::PermissionDenied(format!(
+                        "only the owner may reset an account holding '{}'",
+                        tg.permission
+                    )));
+                }
+                let actor_covers = actor_grants
+                    .iter()
+                    .any(|ag| ag.permission == tg.permission && scope_covers(&ag.scope, &tg.scope));
+                if !actor_covers {
+                    return Err(AuthError::PermissionDenied(format!(
+                        "cannot create password reset for account holding '{}' in scope {:?}",
+                        tg.permission, tg.scope
+                    )));
+                }
+            }
         }
 
         let token = random_token();
