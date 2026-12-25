@@ -20,9 +20,9 @@ use core_types::{
 };
 use dashboard_api::{build_api_router, static_ui, ApiState, BotFleetController, RegisterBotInput};
 use discord_adapter::{
-    handle_message_deleted, run_gateway_loop, BotSupervisor, DiscordError, DiscordPort,
-    DiscordRestClient, InboundEvent, LiveDiscordConfig, LiveInboundEnvelope, OutboundMessage,
-    DEFAULT_API_BASE_URL,
+    handle_message_deleted, is_valid_discord_id, run_gateway_loop, BotSupervisor, DiscordError,
+    DiscordPort, DiscordRestClient, InboundEvent, LiveDiscordConfig, LiveDiscordError,
+    LiveInboundEnvelope, OutboundMessage, DEFAULT_API_BASE_URL,
 };
 use llm_router::{
     parse_api_keys, ChainTarget, Clock, LlmProvider, LlmRouter, ModelSlot, OpenAiCompatProvider,
@@ -122,9 +122,26 @@ impl LiveDiscordPort {
     }
 }
 
+fn map_live_discord_error(err: LiveDiscordError) -> DiscordError {
+    match err {
+        LiveDiscordError::InvalidId(id) => DiscordError::InvalidId(id),
+        LiveDiscordError::ChannelGuildMismatch {
+            channel_id,
+            expected_guild_id,
+        } => DiscordError::ChannelGuildMismatch {
+            channel_id,
+            expected_guild_id,
+        },
+        other => DiscordError::Tombstone(format!("discord REST send failed: {other}")),
+    }
+}
+
 #[async_trait]
 impl DiscordPort for LiveDiscordPort {
     async fn send_message(&self, msg: OutboundMessage) -> Result<(), DiscordError> {
+        if !is_valid_discord_id(&msg.channel_id) {
+            return Err(DiscordError::InvalidId(msg.channel_id));
+        }
         let client = self
             .clients
             .read()
@@ -132,14 +149,30 @@ impl DiscordPort for LiveDiscordPort {
             .get(&msg.bot_id)
             .cloned()
             .ok_or_else(|| DiscordError::BotNotFound(msg.bot_id.to_string()))?;
-        client
-            .send_message(
-                &msg.channel_id,
-                &msg.content,
-                msg.reply_to_message_id.as_deref(),
-            )
-            .await
-            .map_err(|err| DiscordError::Tombstone(format!("discord REST send failed: {err}")))
+        if !msg.is_dm {
+            let guild_id = msg.guild_id.as_str();
+            if !is_valid_discord_id(guild_id) {
+                return Err(DiscordError::InvalidId(guild_id.to_owned()));
+            }
+            client
+                .send_message_in_guild(
+                    guild_id,
+                    &msg.channel_id,
+                    &msg.content,
+                    msg.reply_to_message_id.as_deref(),
+                )
+                .await
+                .map_err(map_live_discord_error)
+        } else {
+            client
+                .send_message(
+                    &msg.channel_id,
+                    &msg.content,
+                    msg.reply_to_message_id.as_deref(),
+                )
+                .await
+                .map_err(map_live_discord_error)
+        }
     }
 
     async fn next_event(&self, _bot_id: &BotId) -> Result<Option<InboundEvent>, DiscordError> {

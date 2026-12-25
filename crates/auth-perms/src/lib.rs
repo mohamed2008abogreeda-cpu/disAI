@@ -781,6 +781,12 @@ impl AuthPermsService {
             if target.is_owner {
                 return Err(AuthError::OwnerProtected);
             }
+            if actor.id == target.id {
+                return Err(AuthError::PermissionDenied(
+                    "non-owner accounts cannot create password resets for themselves via this endpoint"
+                        .to_owned(),
+                ));
+            }
             let actor_grants = self
                 .storage
                 .list_permission_grants_for_account(&actor.id)
@@ -795,6 +801,12 @@ impl AuthPermsService {
                         "only the owner may reset an account holding '{}'",
                         tg.permission
                     )));
+                }
+                if tg.permission == PERM_ACCOUNTS_INVITE {
+                    return Err(AuthError::PermissionDenied(
+                        "non-owner accounts cannot reset a peer holding 'accounts.invite'"
+                            .to_owned(),
+                    ));
                 }
                 let actor_covers = actor_grants
                     .iter()

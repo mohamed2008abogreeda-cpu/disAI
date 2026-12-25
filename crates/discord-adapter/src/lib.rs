@@ -8,9 +8,10 @@
 
 pub mod gateway;
 pub use gateway::{
-    parse_message_create, parse_message_delete, run_gateway_loop, split_discord_message,
-    DiscordRestClient, LiveDiscordConfig, LiveDiscordError, LiveInboundEnvelope,
-    DEFAULT_API_BASE_URL, DEFAULT_GATEWAY_URL, DEFAULT_INTENTS, MAX_DISCORD_MESSAGE_LEN,
+    is_valid_discord_id, parse_message_create, parse_message_delete, run_gateway_loop,
+    split_discord_message, DiscordRestClient, LiveDiscordConfig, LiveDiscordError,
+    LiveInboundEnvelope, DEFAULT_API_BASE_URL, DEFAULT_GATEWAY_URL, DEFAULT_INTENTS,
+    MAX_DISCORD_MESSAGE_LEN,
 };
 
 use async_trait::async_trait;
@@ -53,6 +54,15 @@ pub enum DiscordError {
 
     #[error("failed to record message-delete tombstone: {0}")]
     Tombstone(String),
+
+    #[error("invalid Discord identifier '{0}'")]
+    InvalidId(String),
+
+    #[error("channel '{channel_id}' does not belong to guild '{expected_guild_id}'")]
+    ChannelGuildMismatch {
+        channel_id: String,
+        expected_guild_id: String,
+    },
 }
 
 /// Normalized incoming Discord message.
