@@ -26,6 +26,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0003_persona_persistence",
         include_str!("../migrations/0003_persona_persistence.sql"),
     ),
+    (
+        "0004_forget_me_tombstones",
+        include_str!("../migrations/0004_forget_me_tombstones.sql"),
+    ),
 ];
 
 /// SQLite-backed storage implementation (WAL mode, bundled SQLite).
@@ -1625,6 +1629,7 @@ impl StoragePort for SqliteStorage {
         &self,
         item: &BackupPurgeQueueRecord,
     ) -> Result<(), StorageError> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_err)?;
         sqlx::query(
             "INSERT INTO backup_purge_queue (id, user_id, requested_at_unix, processed_at_unix)
              VALUES (?1, ?2, ?3, ?4)",
@@ -1633,9 +1638,21 @@ impl StoragePort for SqliteStorage {
         .bind(&item.user_id)
         .bind(item.requested_at_unix)
         .bind(item.processed_at_unix)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(map_sqlx_err)?;
+        sqlx::query(
+            "INSERT INTO forget_me_tombstones (user_id, forgotten_at_unix)
+             VALUES (?1, ?2)
+             ON CONFLICT(user_id) DO UPDATE SET
+                forgotten_at_unix = MAX(forgotten_at_unix, excluded.forgotten_at_unix)",
+        )
+        .bind(&item.user_id)
+        .bind(item.requested_at_unix)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_err)?;
+        tx.commit().await.map_err(map_sqlx_err)?;
         Ok(())
     }
 
@@ -1681,6 +1698,20 @@ impl StoragePort for SqliteStorage {
             updated += res.rows_affected();
         }
         Ok(updated)
+    }
+
+    async fn list_forgotten_user_ids(&self) -> Result<Vec<String>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT user_id FROM forget_me_tombstones ORDER BY forgotten_at_unix ASC, user_id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_err)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in rows {
+            out.push(r.try_get("user_id").map_err(map_sqlx_err)?);
+        }
+        Ok(out)
     }
 
     async fn insert_backup_run(&self, run: &BackupRunRecord) -> Result<(), StorageError> {

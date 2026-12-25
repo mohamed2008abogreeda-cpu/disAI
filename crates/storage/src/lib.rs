@@ -582,6 +582,7 @@ pub trait StoragePort: Send + Sync {
         ids: &[String],
         processed_at_unix: i64,
     ) -> Result<u64, StorageError>;
+    async fn list_forgotten_user_ids(&self) -> Result<Vec<String>, StorageError>;
     async fn insert_backup_run(&self, run: &BackupRunRecord) -> Result<(), StorageError>;
     async fn list_backup_runs(&self, limit: i64) -> Result<Vec<BackupRunRecord>, StorageError>;
 

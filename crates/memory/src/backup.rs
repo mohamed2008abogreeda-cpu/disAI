@@ -392,10 +392,22 @@ impl ArchiveStore for GoogleDriveArchiveStore {
 
     async fn list_backups(&self) -> Result<Vec<BackupRemoteMeta>, MemoryError> {
         let token = self.token()?;
-        let url = format!(
+        let mut url = format!(
             "{}/files?fields=files(id,name,size)&orderBy=createdTime%20desc",
             self.api_base
         );
+        if let Some(folder_id) = self
+            .folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let escaped = escape_drive_query_literal(folder_id);
+            let query = format!("'{escaped}' in parents and trashed = false");
+            let encoded = percent_encode_query_value(&query);
+            url.push_str("&q=");
+            url.push_str(&encoded);
+        }
         let resp = self
             .client
             .get(url)
@@ -443,4 +455,25 @@ impl ArchiveStore for GoogleDriveArchiveStore {
         }
         Ok(())
     }
+}
+
+/// Escapes a literal value for use inside single quotes in a Google Drive v3 `q` query.
+fn escape_drive_query_literal(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// Percent-encodes a query parameter value according to RFC 3986 unreserved characters.
+fn percent_encode_query_value(raw: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0F)]));
+        }
+    }
+    out
 }
