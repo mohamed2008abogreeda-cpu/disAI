@@ -342,15 +342,6 @@ fn resolve_redirect_url(base: &ParsedUrl, location: &str) -> Result<String, Ssrf
         ));
     }
     if has_scheme_prefix(location) {
-        if base.scheme == "https"
-            && location
-                .split_once(':')
-                .is_some_and(|(target_scheme, _)| target_scheme.eq_ignore_ascii_case("http"))
-        {
-            return Err(SsrfError::InvalidUrl(
-                "https to http redirect downgrade blocked".to_owned(),
-            ));
-        }
         return Ok(location.to_owned());
     }
     if location.starts_with("//") {
@@ -484,9 +475,8 @@ impl SsrfGuard {
         resolver: &dyn DnsResolver,
         fetcher: &dyn RawHttpFetcher,
     ) -> Result<String, SsrfError> {
-        let mut current = raw_url.to_owned();
+        let mut validated = self.validate_url(raw_url, resolver).await?;
         for hop in 0..=self.max_redirects {
-            let validated = self.validate_url(&current, resolver).await?;
             let resp = fetcher
                 .get_once(&validated.raw)
                 .await
@@ -501,7 +491,14 @@ impl SsrfGuard {
                         resp.status
                     )));
                 };
-                current = resolve_redirect_url(&validated, &next)?;
+                let next_url = resolve_redirect_url(&validated, &next)?;
+                let next_validated = self.validate_url(&next_url, resolver).await?;
+                if validated.scheme == "https" && next_validated.scheme == "http" {
+                    return Err(SsrfError::InvalidUrl(
+                        "https to http redirect downgrade blocked".to_owned(),
+                    ));
+                }
+                validated = next_validated;
                 continue;
             }
             if resp.body.len() > self.max_body_bytes {
