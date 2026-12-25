@@ -73,7 +73,7 @@ jobs:
           toolchain: "1.92.0"
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   test:
     name: Workspace Tests
@@ -86,7 +86,7 @@ jobs:
         with:
           toolchain: "1.92.0"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace
+      - run: cargo test --locked --workspace
 
   frontend:
     name: Dashboard Frontend
@@ -123,11 +123,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.92.0"
-      - name: Ensure Cargo.lock exists for audit/deny
-        run: |
-          if [ ! -f Cargo.lock ]; then
-            cargo generate-lockfile
-          fi
       - name: Check dependencies and licenses (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -163,7 +158,7 @@ jobs:
       - name: Build fleet (x86_64-unknown-linux-musl)
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --target x86_64-unknown-linux-musl -p fleet
+        run: cargo build --locked --release --target x86_64-unknown-linux-musl -p fleet
       - name: Strip binary and record size
         run: |
           strip target/x86_64-unknown-linux-musl/release/fleet
