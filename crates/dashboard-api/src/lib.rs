@@ -29,7 +29,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use core_types::{BotId, Scope, ServiceDescriptor};
+use core_types::{BotId, Scope, ScopeKind, ServiceDescriptor};
 use jiff::Timestamp;
 use llm_router::{ChainTarget, ModelSlot};
 use logs_audit::{LogsAuditService, LogsError, NewConversationEntry, NewErrorEntry, NewEventEntry};
@@ -38,7 +38,7 @@ use persona::PersonaConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use service_api::StaticHealthBackend;
-use settings::{SettingLookup, SettingValue, SettingsError, SettingsRegistry};
+use settings::{SettingDef, SettingLookup, SettingValue, SettingsError, SettingsRegistry};
 use std::sync::Arc;
 use storage::{AuditQuery, SecretCipher, SecretRecord, StorageError, StoragePort};
 use subtle::ConstantTimeEq;
@@ -388,6 +388,16 @@ impl From<FleetCtrlError> for ApiError {
             FleetCtrlError::Discord(discord_adapter::DiscordError::BotAlreadyRegistered(_)) => {
                 Self::new(StatusCode::CONFLICT, "conflict", err.to_string())
             }
+            FleetCtrlError::Discord(discord_adapter::DiscordError::InvalidId(_)) => {
+                Self::new(StatusCode::BAD_REQUEST, "invalid_argument", err.to_string())
+            }
+            FleetCtrlError::Discord(discord_adapter::DiscordError::ChannelGuildMismatch {
+                ..
+            }) => Self::new(
+                StatusCode::FORBIDDEN,
+                "channel_guild_mismatch",
+                err.to_string(),
+            ),
             _ => Self::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "fleet_error",
@@ -988,16 +998,93 @@ struct SettingsListQuery {
     prefix: Option<String>,
 }
 
+async fn require_any_setting_permission(
+    state: &ApiState,
+    ctx: &AuthenticatedSession,
+) -> Result<(), ApiError> {
+    if ctx.account.is_owner {
+        return Ok(());
+    }
+    let defs = state.settings.list_definitions("")?;
+    for def in defs {
+        if state
+            .auth
+            .check_permission(&ctx.account.id, &def.permission, &Scope::Global)
+            .await?
+        {
+            return Ok(());
+        }
+    }
+    Err(ApiError::from(AuthError::PermissionDenied(
+        "requires at least one global settings permission".to_owned(),
+    )))
+}
+
+async fn require_setting_permission_any_scope(
+    state: &ApiState,
+    ctx: &AuthenticatedSession,
+    permission: &str,
+) -> Result<(), ApiError> {
+    if ctx.account.is_owner {
+        return Ok(());
+    }
+    let grants = state.auth.list_grants_for_account(&ctx.account.id).await?;
+    if grants.iter().any(|g| g.permission == permission) {
+        return Ok(());
+    }
+    Err(ApiError::from(AuthError::PermissionDenied(format!(
+        "missing '{permission}'"
+    ))))
+}
+
+fn setting_checked_scopes(def: &SettingDef, query: &SettingLookupQuery) -> Vec<Scope> {
+    let mut checked_scopes = Vec::new();
+    if let Some(user_id) = query.user_id.as_deref() {
+        if def.scopes.contains(&ScopeKind::User) {
+            checked_scopes.push(Scope::User(user_id.to_owned()));
+        }
+    }
+    if let Some(server_id) = query.server_id.as_deref() {
+        if def.scopes.contains(&ScopeKind::Server) {
+            checked_scopes.push(Scope::Server(server_id.to_owned()));
+        }
+    }
+    if let Some(bot_id) = query.bot_id.as_deref() {
+        if def.scopes.contains(&ScopeKind::Bot) {
+            checked_scopes.push(Scope::Bot(bot_id.to_owned()));
+        }
+    }
+    if checked_scopes.is_empty() {
+        checked_scopes.push(Scope::Global);
+    }
+    checked_scopes
+}
+
 async fn list_settings_handler(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Query(query): Query<SettingsListQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let _ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
     let defs = state
         .settings
         .list_definitions(query.prefix.as_deref().unwrap_or(""))?;
-    Ok(Json(defs))
+    let mut visible = Vec::new();
+    for def in defs {
+        if state
+            .auth
+            .check_permission(&ctx.account.id, &def.permission, &Scope::Global)
+            .await?
+        {
+            visible.push(def);
+        }
+    }
+    if visible.is_empty() && !ctx.account.is_owner {
+        return Err(ApiError::from(AuthError::PermissionDenied(
+            "requires permission for at least one matching setting".to_owned(),
+        )));
+    }
+    Ok(Json(visible))
 }
 
 #[derive(Deserialize, Default)]
@@ -1013,7 +1100,18 @@ async fn get_setting_handler(
     Path(key): Path<String>,
     Query(query): Query<SettingLookupQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let _ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let Some(def) = state.settings.get_definition(&key)? else {
+        require_any_setting_permission(&state, &ctx).await?;
+        return Err(ApiError::from(SettingsError::UnknownKey(key)));
+    };
+    let checked_scopes = setting_checked_scopes(&def, &query);
+    for scope in &checked_scopes {
+        state
+            .auth
+            .require_permission(&ctx.account.id, &def.permission, scope)
+            .await?;
+    }
     let resolved = state.settings.resolve(
         &key,
         &SettingLookup {
@@ -1042,10 +1140,10 @@ async fn put_setting_handler(
     Json(body): Json<PutSettingBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::PUT, false).await?;
-    let def = state
-        .settings
-        .get_definition(&key)?
-        .ok_or_else(|| SettingsError::UnknownKey(key.clone()))?;
+    let Some(def) = state.settings.get_definition(&key)? else {
+        require_any_setting_permission(&state, &ctx).await?;
+        return Err(ApiError::from(SettingsError::UnknownKey(key)));
+    };
 
     state
         .auth
@@ -1077,7 +1175,15 @@ async fn setting_history_handler(
     headers: HeaderMap,
     Path(key): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let _ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    let Some(def) = state.settings.get_definition(&key)? else {
+        require_any_setting_permission(&state, &ctx).await?;
+        return Err(ApiError::from(SettingsError::UnknownKey(key)));
+    };
+    state
+        .auth
+        .require_permission(&ctx.account.id, &def.permission, &Scope::Global)
+        .await?;
     let history = state.storage.list_setting_history(Some(&key)).await?;
     Ok(Json(history))
 }
@@ -1804,12 +1910,36 @@ async fn send_as_bot_handler(
             &Scope::Bot(bot_id.clone()),
         )
         .await?;
+    let guild_id = body.guild_id.as_str();
+    if !discord_adapter::is_valid_discord_id(guild_id) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "guild_id is empty or contains invalid characters",
+        ));
+    }
+    state
+        .auth
+        .require_permission(
+            &ctx.account.id,
+            PERM_SEND_AS_BOT,
+            &Scope::Server(guild_id.to_owned()),
+        )
+        .await?;
+    let channel_id = body.channel_id.as_str();
+    if !discord_adapter::is_valid_discord_id(channel_id) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "channel_id is empty or contains invalid characters",
+        ));
+    }
     let message_id = state
         .bots
         .send_as_bot(
             &BotId::new(bot_id),
-            &body.guild_id,
-            &body.channel_id,
+            guild_id,
+            channel_id,
             &body.content,
             &ctx.account.id,
         )
@@ -1826,24 +1956,66 @@ async fn list_settings_ui_handler(
     Query(query): Query<SettingLookupQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::GET, false).await?;
+    if !ctx.account.is_owner {
+        let grants = state.auth.list_grants_for_account(&ctx.account.id).await?;
+        if grants.is_empty() {
+            return Err(ApiError::from(AuthError::PermissionDenied(
+                "requires at least one grant to read settings UI".to_owned(),
+            )));
+        }
+        let mut requested_scopes = Vec::new();
+        if let Some(user_id) = query.user_id.as_deref() {
+            requested_scopes.push(Scope::User(user_id.to_owned()));
+        }
+        if let Some(server_id) = query.server_id.as_deref() {
+            requested_scopes.push(Scope::Server(server_id.to_owned()));
+        }
+        if let Some(bot_id) = query.bot_id.as_deref() {
+            requested_scopes.push(Scope::Bot(bot_id.to_owned()));
+        }
+        for scope in &requested_scopes {
+            let covers_scope = grants
+                .iter()
+                .any(|g| auth_perms::scope_covers(&g.scope, scope));
+            if !covers_scope {
+                return Err(ApiError::from(AuthError::PermissionDenied(format!(
+                    "no grant covering requested scope {scope:?}"
+                ))));
+            }
+        }
+    }
     let defs = state.settings.list_definitions("")?;
     let lookup = SettingLookup {
-        user_id: query.user_id,
-        server_id: query.server_id,
-        bot_id: query.bot_id,
+        user_id: query.user_id.clone(),
+        server_id: query.server_id.clone(),
+        bot_id: query.bot_id.clone(),
     };
-    let mut items = Vec::with_capacity(defs.len());
+    let mut items = Vec::new();
     for def in defs {
+        let checked_scopes = setting_checked_scopes(&def, &query);
+        let mut allowed = ctx.account.is_owner;
+        if !allowed {
+            allowed = true;
+            for scope in &checked_scopes {
+                if !state
+                    .auth
+                    .check_permission(&ctx.account.id, &def.permission, scope)
+                    .await?
+                {
+                    allowed = false;
+                    break;
+                }
+            }
+        }
+        if !allowed {
+            continue;
+        }
         let resolved = state.settings.resolve(&def.key, &lookup)?;
-        let can_edit = state
-            .auth
-            .check_permission(&ctx.account.id, &def.permission, &Scope::Global)
-            .await?;
         items.push(json!({
             "definition": def,
             "current_value": resolved.value,
             "resolved_scope": resolved.resolved_scope,
-            "can_edit": can_edit,
+            "can_edit": true,
         }));
     }
     Ok(Json(items))
@@ -1861,10 +2033,11 @@ async fn revert_setting_handler(
     Json(body): Json<RevertSettingBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let ctx = authenticate(&state, &headers, &Method::POST, false).await?;
-    let def = state
-        .settings
-        .get_definition(&key)?
-        .ok_or_else(|| SettingsError::UnknownKey(key.clone()))?;
+    let Some(def) = state.settings.get_definition(&key)? else {
+        require_any_setting_permission(&state, &ctx).await?;
+        return Err(ApiError::from(SettingsError::UnknownKey(key)));
+    };
+    require_setting_permission_any_scope(&state, &ctx, &def.permission).await?;
     let history = state.storage.list_setting_history(Some(&key)).await?;
     let entry = history
         .into_iter()

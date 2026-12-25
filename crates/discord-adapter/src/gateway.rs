@@ -68,6 +68,28 @@ pub enum LiveDiscordError {
 
     #[error("gateway closed with fatal code {code}: {reason}")]
     FatalClose { code: u16, reason: String },
+
+    #[error("invalid Discord identifier '{0}'")]
+    InvalidId(String),
+
+    #[error("channel '{channel_id}' does not belong to guild '{expected_guild_id}'")]
+    ChannelGuildMismatch {
+        channel_id: String,
+        expected_guild_id: String,
+    },
+}
+
+/// Validates a Discord resource identifier (guild or channel ID) against empty
+/// values, relative path segments, path-injection characters, whitespace, and
+/// ASCII control characters.
+#[must_use]
+pub fn is_valid_discord_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && !id.contains("..")
+        && !id.chars().any(|c| {
+            matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_ascii_control()
+        })
 }
 
 /// Lightweight Discord REST v10 client for sending replies and typing indicators.
@@ -95,6 +117,62 @@ impl DiscordRestClient {
         })
     }
 
+    /// Verifies via Discord REST `GET /channels/{channel_id}` that `channel_id`
+    /// belongs to `expected_guild_id`. Fails closed on invalid IDs, HTTP errors,
+    /// invalid JSON, DM/missing `guild_id`, or guild mismatches.
+    pub async fn verify_channel_guild(
+        &self,
+        channel_id: &str,
+        expected_guild_id: &str,
+    ) -> Result<(), LiveDiscordError> {
+        if !is_valid_discord_id(channel_id) {
+            return Err(LiveDiscordError::InvalidId(channel_id.to_owned()));
+        }
+        if !is_valid_discord_id(expected_guild_id) {
+            return Err(LiveDiscordError::InvalidId(expected_guild_id.to_owned()));
+        }
+        let url = format!("{}/channels/{channel_id}", self.base_url);
+        let auth = format!("Bot {}", self.token.expose());
+        let resp = self
+            .http
+            .get(&url)
+            .header(reqwest::header::AUTHORIZATION, &auth)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(LiveDiscordError::Api {
+                status: status.as_u16(),
+                body: text,
+            });
+        }
+        let text = resp.text().await?;
+        let payload: Value = serde_json::from_str(&text)?;
+        let actual_guild_id = payload.get("guild_id").and_then(Value::as_str);
+        if actual_guild_id != Some(expected_guild_id) {
+            return Err(LiveDiscordError::ChannelGuildMismatch {
+                channel_id: channel_id.to_owned(),
+                expected_guild_id: expected_guild_id.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Verifies that `channel_id` belongs to `expected_guild_id` before sending a message.
+    pub async fn send_message_in_guild(
+        &self,
+        expected_guild_id: &str,
+        channel_id: &str,
+        content: &str,
+        reply_to_message_id: Option<&str>,
+    ) -> Result<(), LiveDiscordError> {
+        self.verify_channel_guild(channel_id, expected_guild_id)
+            .await?;
+        self.send_message(channel_id, content, reply_to_message_id)
+            .await
+    }
+
     /// Sends a message to `channel_id`, splitting cleanly on UTF-8 boundaries at 2000 chars.
     pub async fn send_message(
         &self,
@@ -102,6 +180,9 @@ impl DiscordRestClient {
         content: &str,
         reply_to_message_id: Option<&str>,
     ) -> Result<(), LiveDiscordError> {
+        if !is_valid_discord_id(channel_id) {
+            return Err(LiveDiscordError::InvalidId(channel_id.to_owned()));
+        }
         let chunks = split_discord_message(content, MAX_DISCORD_MESSAGE_LEN);
         for (idx, chunk) in chunks.iter().enumerate() {
             let reply_ref = if idx == 0 { reply_to_message_id } else { None };
@@ -112,6 +193,13 @@ impl DiscordRestClient {
 
     /// Sends a typing indicator to `channel_id` (best effort).
     pub async fn send_typing(&self, channel_id: &str) {
+        if !is_valid_discord_id(channel_id) {
+            warn!(
+                channel_id,
+                "refusing to send typing indicator to invalid channel_id"
+            );
+            return;
+        }
         let url = format!("{}/channels/{channel_id}/typing", self.base_url);
         let auth = format!("Bot {}", self.token.expose());
         let _ = self
@@ -619,5 +707,61 @@ mod tests {
         assert_eq!(del.message_id, "m-99");
         assert_eq!(del.channel_id, "c-7");
         assert_eq!(del.guild_id.as_str(), "g-2");
+    }
+
+    #[test]
+    fn validates_discord_ids_against_path_injection() {
+        for valid in ["123456789012345678", "guild-a", "chan-a", "g-1", "c-1"] {
+            assert!(
+                is_valid_discord_id(valid),
+                "expected valid id '{valid}' to pass"
+            );
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../other",
+            "123/messages?x=1",
+            "123\\other",
+            "123#frag",
+            "123%2fother",
+            "123\n456",
+            "123\r456",
+            "123 456",
+            " 123",
+            "123 ",
+            "123\0",
+        ] {
+            assert!(
+                !is_valid_discord_id(invalid),
+                "expected invalid id '{invalid:?}' to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rest_client_rejects_invalid_ids_before_network() {
+        let client = DiscordRestClient::new("http://127.0.0.1:9", RedactedString::new("test"))
+            .expect("client build should succeed");
+        for bad in ["../other", "123/messages?x=1", "123\n456"] {
+            let err = client
+                .send_message(bad, "hello", None)
+                .await
+                .expect_err("send_message must reject invalid channel_id");
+            assert!(matches!(err, LiveDiscordError::InvalidId(_)));
+
+            let err = client
+                .verify_channel_guild(bad, "guild-a")
+                .await
+                .expect_err("verify_channel_guild must reject invalid channel_id");
+            assert!(matches!(err, LiveDiscordError::InvalidId(_)));
+
+            let err = client
+                .verify_channel_guild("chan-a", bad)
+                .await
+                .expect_err("verify_channel_guild must reject invalid guild_id");
+            assert!(matches!(err, LiveDiscordError::InvalidId(_)));
+        }
     }
 }
