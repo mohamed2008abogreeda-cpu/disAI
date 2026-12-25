@@ -1105,14 +1105,14 @@ mod tests {
     fn resolve_backup_cipher_does_not_echo_non_unicode_secret() {
         let canary = "canary-secret-value";
         for dev_mode in [false, true] {
-            let err = resolve_backup_cipher(
+            let Err(err) = resolve_backup_cipher(
                 Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
                     canary,
                 ))),
                 dev_mode,
-            )
-            .err()
-            .expect("non-UTF-8 backup key must return Err");
+            ) else {
+                panic!("non-UTF-8 backup key must return Err");
+            };
             let msg = err.to_string();
             assert!(msg.contains(BACKUP_KEY_ENV));
             assert!(!msg.contains(canary), "error leaked raw env value: {msg}");
@@ -1123,15 +1123,15 @@ mod tests {
     fn resolve_archive_store_does_not_echo_non_unicode_secrets() {
         let canary = "canary-secret-value";
         for dev_mode in [false, true] {
-            let token_err = resolve_archive_store(
+            let Err(token_err) = resolve_archive_store(
                 Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
                     canary,
                 ))),
                 Ok("folder-id".to_owned()),
                 dev_mode,
-            )
-            .err()
-            .expect("non-UTF-8 Drive access token must return Err");
+            ) else {
+                panic!("non-UTF-8 Drive access token must return Err");
+            };
             let token_msg = token_err.to_string();
             assert!(token_msg.contains(GDRIVE_ACCESS_TOKEN_ENV));
             assert!(
@@ -1139,15 +1139,15 @@ mod tests {
                 "error leaked raw env value: {token_msg}"
             );
 
-            let folder_err = resolve_archive_store(
+            let Err(folder_err) = resolve_archive_store(
                 Ok("token".to_owned()),
                 Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
                     canary,
                 ))),
                 dev_mode,
-            )
-            .err()
-            .expect("non-UTF-8 Drive folder ID must return Err");
+            ) else {
+                panic!("non-UTF-8 Drive folder ID must return Err");
+            };
             let folder_msg = folder_err.to_string();
             assert!(folder_msg.contains(GDRIVE_FOLDER_ID_ENV));
             assert!(
