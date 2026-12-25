@@ -508,7 +508,9 @@ fn resolve_backup_cipher(
         Err(std::env::VarError::NotPresent) => {
             bail!("refusing to start in non-development mode without {BACKUP_KEY_ENV}")
         }
-        Err(err) => bail!("invalid {BACKUP_KEY_ENV}: {err}"),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("{BACKUP_KEY_ENV} is not valid UTF-8")
+        }
     }
 }
 
@@ -546,7 +548,9 @@ fn resolve_archive_store(
         Err(std::env::VarError::NotPresent) => {
             bail!("refusing to start in non-development mode without {GDRIVE_ACCESS_TOKEN_ENV}");
         }
-        Err(err) => bail!("invalid {GDRIVE_ACCESS_TOKEN_ENV}: {err}"),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("{GDRIVE_ACCESS_TOKEN_ENV} is not valid UTF-8")
+        }
     };
 
     let folder = match raw_folder {
@@ -576,7 +580,9 @@ fn resolve_archive_store(
         Err(std::env::VarError::NotPresent) => {
             bail!("refusing to start in non-development mode without {GDRIVE_FOLDER_ID_ENV}");
         }
-        Err(err) => bail!("invalid {GDRIVE_FOLDER_ID_ENV}: {err}"),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            bail!("{GDRIVE_FOLDER_ID_ENV} is not valid UTF-8")
+        }
     };
 
     let drive = GoogleDriveArchiveStore::new(token, folder)
@@ -1093,6 +1099,62 @@ mod tests {
             resolve_archive_store(Ok("token".to_owned()), Ok("folder-id".to_owned()), false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn resolve_backup_cipher_does_not_echo_non_unicode_secret() {
+        let canary = "canary-secret-value";
+        for dev_mode in [false, true] {
+            let err = resolve_backup_cipher(
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    canary,
+                ))),
+                dev_mode,
+            )
+            .err()
+            .expect("non-UTF-8 backup key must return Err");
+            let msg = err.to_string();
+            assert!(msg.contains(BACKUP_KEY_ENV));
+            assert!(!msg.contains(canary), "error leaked raw env value: {msg}");
+        }
+    }
+
+    #[test]
+    fn resolve_archive_store_does_not_echo_non_unicode_secrets() {
+        let canary = "canary-secret-value";
+        for dev_mode in [false, true] {
+            let token_err = resolve_archive_store(
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    canary,
+                ))),
+                Ok("folder-id".to_owned()),
+                dev_mode,
+            )
+            .err()
+            .expect("non-UTF-8 Drive access token must return Err");
+            let token_msg = token_err.to_string();
+            assert!(token_msg.contains(GDRIVE_ACCESS_TOKEN_ENV));
+            assert!(
+                !token_msg.contains(canary),
+                "error leaked raw env value: {token_msg}"
+            );
+
+            let folder_err = resolve_archive_store(
+                Ok("token".to_owned()),
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    canary,
+                ))),
+                dev_mode,
+            )
+            .err()
+            .expect("non-UTF-8 Drive folder ID must return Err");
+            let folder_msg = folder_err.to_string();
+            assert!(folder_msg.contains(GDRIVE_FOLDER_ID_ENV));
+            assert!(
+                !folder_msg.contains(canary),
+                "error leaked raw env value: {folder_msg}"
+            );
+        }
     }
 
     #[tokio::test]
