@@ -46,9 +46,25 @@ export function SettingsPage({ locale }: SettingsPageProps) {
       case "bool":
         value = raw === "true";
         break;
-      case "int":
-        value = Number(raw);
+      case "int": {
+        const trimmed = raw.trim();
+        const parsed = Number(trimmed);
+        if (trimmed === "" || !Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+          setError(locale === "ar" ? "يجب إدخال رقم صحيح" : "Please enter a valid integer");
+          return;
+        }
+        const { min, max } = item.definition.value_type;
+        if (min !== null && parsed < min) {
+          setError(locale === "ar" ? `القيمة أقل من الحد الأدنى (${min})` : `Value must be at least ${min}`);
+          return;
+        }
+        if (max !== null && parsed > max) {
+          setError(locale === "ar" ? `القيمة أكبر من الحد الأقصى (${max})` : `Value must be at most ${max}`);
+          return;
+        }
+        value = parsed;
         break;
+      }
       case "string_list":
         value = raw
           .split(",")
@@ -95,6 +111,9 @@ export function SettingsPage({ locale }: SettingsPageProps) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }
+
+  const historyItem = historyKey ? items.find((it) => it.definition.key === historyKey) : null;
+  const historyCanEdit = Boolean(historyItem?.can_edit);
 
   return (
     <div className="stack">
@@ -216,6 +235,7 @@ export function SettingsPage({ locale }: SettingsPageProps) {
                         <button
                           type="button"
                           className="btn btn-secondary"
+                          disabled={!historyCanEdit}
                           onClick={() => void handleRevert(historyKey, h.id)}
                         >
                           {t(locale, "revert")}

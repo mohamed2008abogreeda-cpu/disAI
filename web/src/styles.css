@@ -80,7 +80,7 @@ body,
   background-image: var(--bg-mesh);
   background-attachment: fixed;
   color: var(--text);
-  font-family: "Segoe UI", "IBM Plex Sans Arabic", "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
+  font-family: "IBM Plex Sans Arabic", "IBM Plex Sans", "Noto Sans Arabic", "Segoe UI", system-ui, -apple-system, sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
@@ -1061,7 +1061,7 @@ td {
 
 /* Research-backed RTL Arabic typography, tabular metrics, and elevation polish */
 html[lang="ar"] body {
-  line-height: 1.65;
+  line-height: 1.7;
   letter-spacing: 0;
 }
 
