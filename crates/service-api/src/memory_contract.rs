@@ -2,13 +2,15 @@
 //! for the `memory` service (`fleet.memory.v1`).
 
 use crate::{
-    health_from_proto, health_to_proto, non_empty, proto, HealthBackend, ServiceClient,
-    ServiceError,
+    grpc_security, health_from_proto, health_to_proto, non_empty, proto, GrpcAuthInterceptor,
+    GrpcAuthPolicy, GrpcTransportConfig, HealthBackend, ServiceClient, ServiceError,
 };
 use async_trait::async_trait;
 use core_types::ServiceHealth;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::sync::Arc;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
 
 /// Memory entry DTO shared across `InProcess` and `Grpc` transports.
@@ -203,26 +205,56 @@ impl MemoryClient for InProcessMemoryClient {
 #[derive(Clone)]
 pub struct GrpcMemoryClient {
     inner: proto::fleet::memory::v1::memory_service_client::MemoryServiceClient<Channel>,
+    bearer_token: Option<String>,
+}
+
+impl fmt::Debug for GrpcMemoryClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcMemoryClient")
+            .field("has_bearer_token", &self.bearer_token.is_some())
+            .finish()
+    }
 }
 
 impl GrpcMemoryClient {
-    /// Connects to a remote or local gRPC `MemoryService` endpoint.
+    /// Connects to a remote gRPC `MemoryService` endpoint with default hardened transport settings.
     pub async fn connect(endpoint: impl Into<String>) -> Result<Self, ServiceError> {
-        let channel = Channel::from_shared(endpoint.into())
-            .map_err(|e| ServiceError::InvalidArgument(e.to_string()))?
-            .connect()
-            .await
-            .map_err(|e| ServiceError::Transport(e.to_string()))?;
-        Ok(Self::from_channel(channel))
+        Self::connect_with_config(endpoint, GrpcTransportConfig::default(), None).await
     }
 
-    /// Wraps an existing `tonic` channel.
+    /// Connects with explicit transport limits, timeouts, plaintext policy, and optional bearer token.
+    pub async fn connect_with_config(
+        endpoint: impl Into<String>,
+        config: GrpcTransportConfig,
+        bearer_token: Option<String>,
+    ) -> Result<Self, ServiceError> {
+        if let Some(ref token) = bearer_token {
+            grpc_security::validate_bearer_token(token)?;
+        }
+        let endpoint = endpoint.into();
+        let channel = grpc_security::connect_endpoint(&endpoint, &config).await?;
+        let inner = proto::fleet::memory::v1::memory_service_client::MemoryServiceClient::new(
+            channel,
+        )
+        .max_decoding_message_size(config.max_decoding_message_size)
+        .max_encoding_message_size(config.max_encoding_message_size);
+        Ok(Self {
+            inner,
+            bearer_token,
+        })
+    }
+
+    /// Wraps an existing `tonic` channel with default message-size limits.
     #[must_use]
     pub fn from_channel(channel: Channel) -> Self {
+        let config = GrpcTransportConfig::default();
         Self {
             inner: proto::fleet::memory::v1::memory_service_client::MemoryServiceClient::new(
                 channel,
-            ),
+            )
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size),
+            bearer_token: None,
         }
     }
 }
@@ -235,12 +267,13 @@ impl ServiceClient for GrpcMemoryClient {
 
     async fn health_check(&self, caller: &str) -> Result<ServiceHealth, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .health_check(proto::fleet::common::v1::HealthCheckRequest {
+        let req = grpc_security::prepare_request(
+            proto::fleet::common::v1::HealthCheckRequest {
                 caller: caller.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.health_check(req).await?.into_inner();
         Ok(health_from_proto(resp))
     }
 }
@@ -249,43 +282,46 @@ impl ServiceClient for GrpcMemoryClient {
 impl MemoryClient for GrpcMemoryClient {
     async fn remember(&self, req: RememberReq) -> Result<MemoryDto, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .remember(proto::fleet::memory::v1::RememberRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::RememberRequest {
                 bot_id: req.bot_id,
                 guild_id: req.guild_id,
                 user_id: req.user_id,
                 kind: req.kind,
                 text: req.text,
                 pinned: req.pinned,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.remember(rpc_req).await?.into_inner();
         Ok(memory_from_proto(resp))
     }
 
     async fn recall(&self, req: RecallReq) -> Result<Vec<MemoryDto>, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .recall(proto::fleet::memory::v1::RecallRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::RecallRequest {
                 guild_id: req.guild_id,
                 user_id: req.user_id.unwrap_or_default(),
                 bot_id: req.bot_id.unwrap_or_default(),
                 query: req.query,
                 limit: req.limit,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.recall(rpc_req).await?.into_inner();
         Ok(resp.items.into_iter().map(memory_from_proto).collect())
     }
 
     async fn get_profile(&self, user_id: &str) -> Result<Option<ProfileDto>, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .get_profile(proto::fleet::memory::v1::GetProfileRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::GetProfileRequest {
                 user_id: user_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.get_profile(rpc_req).await?.into_inner();
         if !resp.found {
             return Ok(None);
         }
@@ -298,37 +334,40 @@ impl MemoryClient for GrpcMemoryClient {
         actor_id: &str,
     ) -> Result<ProfileDto, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .upsert_profile(proto::fleet::memory::v1::UpsertProfileRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::UpsertProfileRequest {
                 profile: Some(profile_to_proto(profile)),
                 actor_id: actor_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.upsert_profile(rpc_req).await?.into_inner();
         Ok(profile_from_proto(resp))
     }
 
     async fn delete_profile(&self, user_id: &str, actor_id: &str) -> Result<bool, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .delete_profile(proto::fleet::memory::v1::DeleteProfileRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::DeleteProfileRequest {
                 user_id: user_id.to_owned(),
                 actor_id: actor_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.delete_profile(rpc_req).await?.into_inner();
         Ok(resp.deleted)
     }
 
     async fn forget_me(&self, user_id: &str, actor_id: &str) -> Result<ForgetMeRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .forget_me(proto::fleet::memory::v1::ForgetMeRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::ForgetMeRequest {
                 user_id: user_id.to_owned(),
                 actor_id: actor_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.forget_me(rpc_req).await?.into_inner();
         Ok(ForgetMeRes {
             deleted_memories: resp.deleted_memories,
             deleted_profile: resp.deleted_profile,
@@ -345,15 +384,16 @@ impl MemoryClient for GrpcMemoryClient {
         actor_id: &str,
     ) -> Result<GuildIsolationRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .set_guild_isolation(proto::fleet::memory::v1::SetGuildIsolationRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::SetGuildIsolationRequest {
                 guild_id: guild_id.to_owned(),
                 isolated,
                 keep_local,
                 actor_id: actor_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.set_guild_isolation(rpc_req).await?.into_inner();
         Ok(GuildIsolationRes {
             guild_id: resp.guild_id,
             shared_memory_enabled: resp.shared_memory_enabled,
@@ -363,12 +403,13 @@ impl MemoryClient for GrpcMemoryClient {
 
     async fn get_guild_isolation(&self, guild_id: &str) -> Result<GuildIsolationRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .get_guild_isolation(proto::fleet::memory::v1::GetGuildIsolationRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::memory::v1::GetGuildIsolationRequest {
                 guild_id: guild_id.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.get_guild_isolation(rpc_req).await?.into_inner();
         Ok(GuildIsolationRes {
             guild_id: resp.guild_id,
             shared_memory_enabled: resp.shared_memory_enabled,
@@ -390,11 +431,33 @@ impl GrpcMemoryServer {
     }
 
     /// Wraps this adapter in a `tonic` generated service ready for `Server::builder()`.
+    ///
+    /// Note: every handler fails closed with `UNAUTHENTICATED` unless paired with
+    /// [`Self::into_service_with_auth`] / [`GrpcAuthInterceptor`].
     #[must_use]
     pub fn into_service(
         self,
     ) -> proto::fleet::memory::v1::memory_service_server::MemoryServiceServer<Self> {
+        let config = GrpcTransportConfig::default();
         proto::fleet::memory::v1::memory_service_server::MemoryServiceServer::new(self)
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size)
+    }
+
+    /// Wraps this adapter with bearer-token authentication and message-size limits.
+    #[must_use]
+    pub fn into_service_with_auth(
+        self,
+        policy: Arc<GrpcAuthPolicy>,
+        config: &GrpcTransportConfig,
+    ) -> InterceptedService<
+        proto::fleet::memory::v1::memory_service_server::MemoryServiceServer<Self>,
+        GrpcAuthInterceptor,
+    > {
+        let svc = proto::fleet::memory::v1::memory_service_server::MemoryServiceServer::new(self)
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size);
+        InterceptedService::new(svc, GrpcAuthInterceptor::new(policy))
     }
 }
 
@@ -404,6 +467,7 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
+        let _identity = grpc_security::extract_caller_identity(&request)?;
         let health = self
             .backend
             .health_check(&request.into_inner().caller)
@@ -416,7 +480,9 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         &self,
         request: tonic::Request<proto::fleet::memory::v1::RememberRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::MemoryItem>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let r = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &r.guild_id)?;
         let item = self
             .backend
             .remember(RememberReq {
@@ -436,7 +502,9 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         &self,
         request: tonic::Request<proto::fleet::memory::v1::RecallRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::RecallResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let r = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &r.guild_id)?;
         let items = self
             .backend
             .recall(RecallReq {
@@ -460,6 +528,7 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         &self,
         request: tonic::Request<proto::fleet::memory::v1::GetProfileRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::GetProfileResponse>, tonic::Status> {
+        let _identity = grpc_security::extract_caller_identity(&request)?;
         let profile = self
             .backend
             .get_profile(&request.into_inner().user_id)
@@ -477,6 +546,8 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         &self,
         request: tonic::Request<proto::fleet::memory::v1::UpsertProfileRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::ProfileCardDto>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        grpc_security::require_global_scope(&identity)?;
         let req = request.into_inner();
         let dto = req
             .profile
@@ -494,6 +565,8 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         request: tonic::Request<proto::fleet::memory::v1::DeleteProfileRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::DeleteProfileResponse>, tonic::Status>
     {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        grpc_security::require_global_scope(&identity)?;
         let req = request.into_inner();
         let deleted = self
             .backend
@@ -509,6 +582,8 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         &self,
         request: tonic::Request<proto::fleet::memory::v1::ForgetMeRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::ForgetMeResponse>, tonic::Status> {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        grpc_security::require_global_scope(&identity)?;
         let req = request.into_inner();
         let res = self
             .backend
@@ -530,7 +605,9 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         request: tonic::Request<proto::fleet::memory::v1::SetGuildIsolationRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::GuildIsolationResponse>, tonic::Status>
     {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let req = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &req.guild_id)?;
         let res = self
             .backend
             .set_guild_isolation(&req.guild_id, req.isolated, req.keep_local, &req.actor_id)
@@ -550,7 +627,9 @@ impl proto::fleet::memory::v1::memory_service_server::MemoryService for GrpcMemo
         request: tonic::Request<proto::fleet::memory::v1::GetGuildIsolationRequest>,
     ) -> Result<tonic::Response<proto::fleet::memory::v1::GuildIsolationResponse>, tonic::Status>
     {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let req = request.into_inner();
+        grpc_security::verify_guild_scope(&identity, &req.guild_id)?;
         let res = self
             .backend
             .get_guild_isolation(&req.guild_id)

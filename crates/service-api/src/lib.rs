@@ -11,9 +11,17 @@
 
 use async_trait::async_trait;
 use core_types::{Scope, ScopeKind, ServiceDescriptor, ServiceHealth, ServiceState};
+use std::fmt;
 use std::sync::Arc;
 use thiserror::Error;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
+
+pub mod grpc_security;
+pub use grpc_security::{
+    CallerIdentity, GrpcAuthInterceptor, GrpcAuthPolicy, GrpcTransportConfig,
+    MIN_SERVICE_TOKEN_LEN,
+};
 
 pub mod memory_contract;
 pub use memory_contract::{
@@ -121,6 +129,15 @@ pub enum ServiceError {
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
 
+    #[error("unauthenticated: {0}")]
+    Unauthenticated(String),
+
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
+
+    #[error("resource exhausted: {0}")]
+    ResourceExhausted(String),
+
     #[error("transport failure: {0}")]
     Transport(String),
 
@@ -133,6 +150,9 @@ impl From<tonic::Status> for ServiceError {
         match status.code() {
             tonic::Code::NotFound => Self::NotFound(status.message().to_owned()),
             tonic::Code::InvalidArgument => Self::InvalidArgument(status.message().to_owned()),
+            tonic::Code::Unauthenticated => Self::Unauthenticated(status.message().to_owned()),
+            tonic::Code::PermissionDenied => Self::PermissionDenied(status.message().to_owned()),
+            tonic::Code::ResourceExhausted => Self::ResourceExhausted(status.message().to_owned()),
             tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => {
                 Self::Transport(status.message().to_owned())
             }
@@ -146,6 +166,9 @@ impl From<ServiceError> for tonic::Status {
         match err {
             ServiceError::NotFound(msg) => Self::not_found(msg),
             ServiceError::InvalidArgument(msg) => Self::invalid_argument(msg),
+            ServiceError::Unauthenticated(msg) => Self::unauthenticated(msg),
+            ServiceError::PermissionDenied(msg) => Self::permission_denied(msg),
+            ServiceError::ResourceExhausted(msg) => Self::resource_exhausted(msg),
             ServiceError::Transport(msg) => Self::unavailable(msg),
             ServiceError::Internal(msg) => Self::internal(msg),
         }
@@ -341,27 +364,57 @@ impl SettingsClient for InProcessSettingsClient {
 #[derive(Clone)]
 pub struct GrpcSettingsClient {
     inner: proto::fleet::settings::v1::settings_service_client::SettingsServiceClient<Channel>,
+    bearer_token: Option<String>,
+}
+
+impl fmt::Debug for GrpcSettingsClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GrpcSettingsClient")
+            .field("has_bearer_token", &self.bearer_token.is_some())
+            .finish()
+    }
 }
 
 impl GrpcSettingsClient {
-    /// Connects to a remote or local gRPC `SettingsService` endpoint.
+    /// Connects to a remote gRPC `SettingsService` endpoint with default hardened transport settings.
     pub async fn connect(endpoint: impl Into<String>) -> Result<Self, ServiceError> {
-        let endpoint = endpoint.into();
-        let channel = Channel::from_shared(endpoint)
-            .map_err(|e| ServiceError::InvalidArgument(e.to_string()))?
-            .connect()
-            .await
-            .map_err(|e| ServiceError::Transport(e.to_string()))?;
-        Ok(Self::from_channel(channel))
+        Self::connect_with_config(endpoint, GrpcTransportConfig::default(), None).await
     }
 
-    /// Wraps an existing `tonic` channel.
+    /// Connects with explicit transport limits, timeouts, plaintext policy, and optional bearer token.
+    pub async fn connect_with_config(
+        endpoint: impl Into<String>,
+        config: GrpcTransportConfig,
+        bearer_token: Option<String>,
+    ) -> Result<Self, ServiceError> {
+        if let Some(ref token) = bearer_token {
+            grpc_security::validate_bearer_token(token)?;
+        }
+        let endpoint = endpoint.into();
+        let channel = grpc_security::connect_endpoint(&endpoint, &config).await?;
+        let inner =
+            proto::fleet::settings::v1::settings_service_client::SettingsServiceClient::new(
+                channel,
+            )
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size);
+        Ok(Self {
+            inner,
+            bearer_token,
+        })
+    }
+
+    /// Wraps an existing `tonic` channel with default message-size limits.
     #[must_use]
     pub fn from_channel(channel: Channel) -> Self {
+        let config = GrpcTransportConfig::default();
         Self {
             inner: proto::fleet::settings::v1::settings_service_client::SettingsServiceClient::new(
                 channel,
-            ),
+            )
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size),
+            bearer_token: None,
         }
     }
 }
@@ -374,12 +427,13 @@ impl ServiceClient for GrpcSettingsClient {
 
     async fn health_check(&self, caller: &str) -> Result<ServiceHealth, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .health_check(proto::fleet::common::v1::HealthCheckRequest {
+        let req = grpc_security::prepare_request(
+            proto::fleet::common::v1::HealthCheckRequest {
                 caller: caller.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.health_check(req).await?.into_inner();
         Ok(health_from_proto(resp))
     }
 }
@@ -388,15 +442,16 @@ impl ServiceClient for GrpcSettingsClient {
 impl SettingsClient for GrpcSettingsClient {
     async fn get_setting(&self, req: GetSettingReq) -> Result<GetSettingRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .get_setting(proto::fleet::settings::v1::GetSettingRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::settings::v1::GetSettingRequest {
                 key: req.key,
                 user_id: req.user_id.unwrap_or_default(),
                 server_id: req.server_id.unwrap_or_default(),
                 bot_id: req.bot_id.unwrap_or_default(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.get_setting(rpc_req).await?.into_inner();
 
         let scope_enum = proto::fleet::common::v1::ScopeType::try_from(resp.resolved_scope)
             .unwrap_or(proto::fleet::common::v1::ScopeType::Unspecified);
@@ -410,15 +465,16 @@ impl SettingsClient for GrpcSettingsClient {
 
     async fn set_setting(&self, req: SetSettingReq) -> Result<SetSettingRes, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .set_setting(proto::fleet::settings::v1::SetSettingRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::settings::v1::SetSettingRequest {
                 key: req.key,
                 scope: Some(scope_to_proto(&req.scope)),
                 value_json: req.value_json,
                 updated_by: req.updated_by,
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.set_setting(rpc_req).await?.into_inner();
 
         Ok(SetSettingRes {
             updated: resp.updated,
@@ -428,12 +484,13 @@ impl SettingsClient for GrpcSettingsClient {
 
     async fn list_settings(&self, prefix: &str) -> Result<Vec<SettingMeta>, ServiceError> {
         let mut client = self.inner.clone();
-        let resp = client
-            .list_settings(proto::fleet::settings::v1::ListSettingsRequest {
+        let rpc_req = grpc_security::prepare_request(
+            proto::fleet::settings::v1::ListSettingsRequest {
                 prefix: prefix.to_owned(),
-            })
-            .await?
-            .into_inner();
+            },
+            self.bearer_token.as_deref(),
+        )?;
+        let resp = client.list_settings(rpc_req).await?.into_inner();
 
         Ok(resp
             .items
@@ -464,11 +521,34 @@ impl GrpcSettingsServer {
     }
 
     /// Wraps this adapter in a `tonic` generated service ready for `Server::builder()`.
+    ///
+    /// Note: every handler fails closed with `UNAUTHENTICATED` unless paired with
+    /// [`Self::into_service_with_auth`] / [`GrpcAuthInterceptor`].
     #[must_use]
     pub fn into_service(
         self,
     ) -> proto::fleet::settings::v1::settings_service_server::SettingsServiceServer<Self> {
+        let config = GrpcTransportConfig::default();
         proto::fleet::settings::v1::settings_service_server::SettingsServiceServer::new(self)
+            .max_decoding_message_size(config.max_decoding_message_size)
+            .max_encoding_message_size(config.max_encoding_message_size)
+    }
+
+    /// Wraps this adapter with bearer-token authentication and message-size limits.
+    #[must_use]
+    pub fn into_service_with_auth(
+        self,
+        policy: Arc<GrpcAuthPolicy>,
+        config: &GrpcTransportConfig,
+    ) -> InterceptedService<
+        proto::fleet::settings::v1::settings_service_server::SettingsServiceServer<Self>,
+        GrpcAuthInterceptor,
+    > {
+        let svc =
+            proto::fleet::settings::v1::settings_service_server::SettingsServiceServer::new(self)
+                .max_decoding_message_size(config.max_decoding_message_size)
+                .max_encoding_message_size(config.max_encoding_message_size);
+        InterceptedService::new(svc, GrpcAuthInterceptor::new(policy))
     }
 }
 
@@ -478,6 +558,7 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
+        let _identity = grpc_security::extract_caller_identity(&request)?;
         let health = self
             .backend
             .health_check(&request.into_inner().caller)
@@ -491,13 +572,16 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::GetSettingRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::GetSettingResponse>, tonic::Status>
     {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
+        let server_id = non_empty(inner.server_id);
+        grpc_security::verify_optional_guild_scope(&identity, server_id.as_deref())?;
         let res = self
             .backend
             .get_setting(GetSettingReq {
                 key: inner.key,
                 user_id: non_empty(inner.user_id),
-                server_id: non_empty(inner.server_id),
+                server_id,
                 bot_id: non_empty(inner.bot_id),
             })
             .await
@@ -517,11 +601,18 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::SetSettingRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::SetSettingResponse>, tonic::Status>
     {
+        let identity = grpc_security::extract_caller_identity(&request)?.clone();
         let inner = request.into_inner();
         let proto_scope = inner
             .scope
             .ok_or_else(|| tonic::Status::invalid_argument("missing scope"))?;
         let scope = scope_from_proto(proto_scope).map_err(tonic::Status::from)?;
+        match &scope {
+            Scope::Server(guild_id) => grpc_security::verify_guild_scope(&identity, guild_id)?,
+            Scope::Global | Scope::Bot(_) | Scope::User(_) => {
+                grpc_security::require_global_scope(&identity)?
+            }
+        }
 
         let res = self
             .backend
@@ -547,6 +638,7 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::ListSettingsRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::ListSettingsResponse>, tonic::Status>
     {
+        let _identity = grpc_security::extract_caller_identity(&request)?;
         let items = self
             .backend
             .list_settings(&request.into_inner().prefix)
