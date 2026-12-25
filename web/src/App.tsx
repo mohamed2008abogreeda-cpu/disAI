@@ -156,10 +156,16 @@ function OverviewPage({
     if (canAccessPage(me, "bots")) {
       void apiRequest<BotSummary[]>("/api/v1/bots")
         .then(setBots)
-        .catch(() => setBots([]));
+        .catch((err) => {
+          setBots([]);
+          setError((prev) => prev ?? (err instanceof Error ? err.message : String(err)));
+        });
       void apiRequest<ProviderStatus[]>("/api/v1/providers")
         .then(setProviders)
-        .catch(() => setProviders([]));
+        .catch((err) => {
+          setProviders([]);
+          setError((prev) => prev ?? (err instanceof Error ? err.message : String(err)));
+        });
     }
   }, [me]);
 
@@ -464,6 +470,7 @@ export function App() {
   );
   const [loading, setLoading] = useState(true);
   const [ownerExists, setOwnerExists] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [page, setPage] = useState<PageId>("overview");
   const [moreOpen, setMoreOpen] = useState(false);
@@ -500,8 +507,10 @@ export function App() {
       try {
         const status = await apiRequest<{ owner_exists: boolean }>("/api/v1/auth/status");
         setOwnerExists(status.owner_exists);
-      } catch {
+        setStatusError(null);
+      } catch (err) {
         setOwnerExists(true);
+        setStatusError(err instanceof Error ? err.message : String(err));
       }
       await refreshMe();
       setLoading(false);
@@ -533,18 +542,26 @@ export function App() {
 
   if (!me) {
     return (
-      <AuthGate
-        locale={locale}
-        ownerExists={ownerExists}
-        onAuthenticated={(next) => {
-          setOwnerExists(true);
-          setMe(next);
-          setPage(next.totp_enrollment_required ? "security" : "overview");
-        }}
-        onToggleLocale={toggleLocale}
-        onToggleTheme={toggleTheme}
-        themeLabel={themeLabel}
-      />
+      <>
+        {statusError && (
+          <div className="notice error" style={{ margin: "1rem auto", maxWidth: "440px" }}>
+            {t(locale, "errorPrefix")} {statusError}
+          </div>
+        )}
+        <AuthGate
+          locale={locale}
+          ownerExists={ownerExists}
+          onAuthenticated={(next) => {
+            setOwnerExists(true);
+            setStatusError(null);
+            setMe(next);
+            setPage(next.totp_enrollment_required ? "security" : "overview");
+          }}
+          onToggleLocale={toggleLocale}
+          onToggleTheme={toggleTheme}
+          themeLabel={themeLabel}
+        />
+      </>
     );
   }
 

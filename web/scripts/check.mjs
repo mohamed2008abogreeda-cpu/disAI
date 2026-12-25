@@ -37,6 +37,14 @@ if (mode === "lint") {
       console.error(`${file}: untracked TODO/FIXME without issue number`);
       process.exit(1);
     }
+    if (/body:\s*JSON\.stringify\(/.test(src)) {
+      console.error(`${file}: do not pass JSON.stringify(...) as apiRequest body (apiRequest serializes once)`);
+      process.exit(1);
+    }
+    if (/catch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(src)) {
+      console.error(`${file}: avoid empty catch blocks; handle or surface the error`);
+      process.exit(1);
+    }
   }
   console.log(`frontend lint passed (${files.length} source files checked)`);
 } else {

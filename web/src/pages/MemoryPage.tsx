@@ -17,12 +17,8 @@ export function MemoryPage({ locale, me }: { locale: Locale; me: MeResponse }) {
   const canReview =
     hasAnyScopePermission(me, "memory.review") &&
     hasAnyScopePermission(me, "logs.conversations");
-  const canBackups =
-    hasAnyScopePermission(me, "memory.archive.restore") ||
-    hasAnyScopePermission(me, "memory.review");
-  const canIsolate =
-    hasAnyScopePermission(me, "settings.edit:memory") ||
-    hasAnyScopePermission(me, "memory.review");
+  const canBackups = hasAnyScopePermission(me, "memory.archive.restore");
+  const canIsolate = hasAnyScopePermission(me, "settings.edit:memory");
 
   const [tab, setTab] = useState<MemoryTab>(canReview ? "review" : canIsolate ? "servers" : "backups");
   const [guildId, setGuildId] = useState("guild-1");
@@ -106,13 +102,13 @@ export function MemoryPage({ locale, me }: { locale: Locale; me: MeResponse }) {
     try {
       await apiRequest("/api/v1/memory/remember", {
         method: "POST",
-        body: JSON.stringify({
+        body: {
           bot_id: rememberBot,
           guild_id: guildId,
           user_id: rememberUser,
           text: rememberText,
           pinned: false,
-        }),
+        },
       });
       setRememberText("");
       setNotice(t(locale, "savedOk"));
@@ -128,7 +124,7 @@ export function MemoryPage({ locale, me }: { locale: Locale; me: MeResponse }) {
     try {
       await apiRequest(`/api/v1/profiles/${encodeURIComponent(editUserId)}`, {
         method: "PUT",
-        body: JSON.stringify({
+        body: {
           user_id: editUserId,
           names: editName.trim() ? [editName.trim()] : [],
           nicknames: [],
@@ -140,7 +136,7 @@ export function MemoryPage({ locale, me }: { locale: Locale; me: MeResponse }) {
           avatar_description: null,
           timezone: editTimezone.trim() || null,
           updated_at_unix: 0,
-        }),
+        },
       });
       setNotice(t(locale, "savedOk"));
       await loadData();
@@ -169,7 +165,7 @@ export function MemoryPage({ locale, me }: { locale: Locale; me: MeResponse }) {
     try {
       await apiRequest(`/api/v1/servers/${encodeURIComponent(targetGuildId)}/memory-mode`, {
         method: "PUT",
-        body: JSON.stringify({ isolated, keep_local: keepLocal }),
+        body: { isolated, keep_local: keepLocal },
       });
       setNotice(t(locale, "savedOk"));
       await loadData();
