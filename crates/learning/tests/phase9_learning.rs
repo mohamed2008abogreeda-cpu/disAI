@@ -75,10 +75,15 @@ fn instruction_like_lessons_are_quarantined_and_raise_alert() {
 #[test]
 fn i14_deletion_and_isolation_demote_or_remove_derived_data() {
     let mut svc = LearningService::new(LearningConfig::default());
+    // Both supporters are in the same guild (g1); strict (bot_id, guild_id) isolation
+    // prevents merging lessons across guilds.
     let l = svc
         .record_lesson_signal("b1", "خلي الرد واضح", "style", src("g1", "u1", false), 100)
         .unwrap();
-    svc.record_lesson_signal("b1", "خلي الرد واضح", "style", src("g2", "u2", false), 110)
+    svc.record_lesson_signal("b1", "خلي الرد واضح", "style", src("g1", "u2", false), 110)
+        .unwrap();
+    let other_guild = svc
+        .record_lesson_signal("b1", "خلي الرد واضح", "style", src("g2", "u3", false), 115)
         .unwrap();
     svc.upsert_style_note("b1", "u1", "يفضل رسائل قصيرة", src("g1", "u1", false), 120)
         .unwrap();
@@ -91,10 +96,12 @@ fn i14_deletion_and_isolation_demote_or_remove_derived_data() {
     assert_eq!(svc.get_lesson(&l.id).unwrap().status, LessonStatus::Pending);
     assert!(svc.get_style_note("b1", "u1").is_none());
 
-    // Isolating g2 removes the last remaining source -> lesson deleted outright.
-    let iso = svc.isolate_guild("g2");
+    // Isolating g1 removes the last remaining source in g1 -> lesson deleted outright,
+    // while g2's isolated lesson remains untouched.
+    let iso = svc.isolate_guild("g1");
     assert_eq!(iso.removed_lessons, 1);
     assert!(svc.get_lesson(&l.id).is_none());
+    assert!(svc.get_lesson(&other_guild.id).is_some());
 }
 
 #[test]
