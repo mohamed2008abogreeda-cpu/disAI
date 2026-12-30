@@ -425,9 +425,17 @@ impl VoiceBackend for VoiceService {
                 });
             }
             let conn_key = (req.bot_id.clone(), req.guild_id.clone());
-            let consent_missing = state.connections.get(&conn_key).is_some_and(|c| {
-                c.require_explicit_consent && !c.explicit_consent_given.contains(&req.speaker_id)
-            });
+            let Some(conn) = state.connections.get(&conn_key) else {
+                return Ok(AudioSegmentRes {
+                    ignored: true,
+                    ignore_reason: "not_connected".to_owned(),
+                    vad_speech_detected: false,
+                    should_reply: false,
+                    daily_decisions_used: 0,
+                });
+            };
+            let consent_missing = conn.require_explicit_consent
+                && !conn.explicit_consent_given.contains(&req.speaker_id);
             if consent_missing {
                 return Ok(AudioSegmentRes {
                     ignored: true,
@@ -755,5 +763,28 @@ mod fail_closed_red_tests {
             .save_studio_config(VoiceService::default_studio("p1"))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn voice_denies_audio_when_not_connected() {
+        let svc = VoiceService::with_fakes(5, false);
+        let res = svc
+            .submit_audio_segment(speech_req(
+                "b1",
+                "g1",
+                "u1",
+                "يا سالم، هل تسمعني الآن؟",
+                &["سالم"],
+                1_000,
+            ))
+            .await
+            .expect("not_connected check should succeed");
+        assert!(res.ignored);
+        assert!(!res.should_reply);
+        assert_eq!(res.ignore_reason, "not_connected");
+        assert_eq!(res.daily_decisions_used, 0);
+
+        let state = svc.lock_state().expect("state lock should not be poisoned");
+        assert!(state.daily_decisions.is_empty());
     }
 }
