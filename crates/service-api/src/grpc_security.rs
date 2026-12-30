@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tonic::metadata::{MetadataMap, MetadataValue};
 use tonic::service::Interceptor;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Status};
 
 /// Minimum length in bytes required for configured inter-service bearer tokens.
@@ -92,7 +92,16 @@ impl GrpcTransportConfig {
         Ok(())
     }
 
+    /// Validates config and returns a `tonic` [`Server`] with `rpc_timeout` applied.
+    pub fn server_builder(&self) -> Result<Server, ServiceError> {
+        self.validate()?;
+        Ok(Server::builder().timeout(self.rpc_timeout))
+    }
+
     /// Validates endpoint scheme against [`Self::allow_insecure_plaintext`].
+    ///
+    /// Note: establishing real TLS connections for `https://` endpoints requires
+    /// enabling `tonic`'s TLS feature in a follow-up `Cargo.lock` change.
     pub fn validate_endpoint(&self, endpoint: &str) -> Result<(), ServiceError> {
         let trimmed = endpoint.trim();
         if trimmed.is_empty() {
@@ -149,18 +158,23 @@ impl GrpcAuthPolicy {
                     "grpc bearer token must be at least {MIN_SERVICE_TOKEN_LEN} bytes"
                 )));
             }
-            if token
-                .bytes()
-                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-            {
+            if token.bytes().any(|b| !b.is_ascii_graphic()) {
                 return Err(ServiceError::InvalidArgument(
-                    "grpc bearer token must not contain whitespace or control characters"
-                        .to_owned(),
+                    "grpc bearer token must contain only printable ASCII characters".to_owned(),
                 ));
             }
             if identity.service_id.trim().is_empty() || identity.actor_id.trim().is_empty() {
                 return Err(ServiceError::InvalidArgument(
                     "caller identity service_id and actor_id must not be empty".to_owned(),
+                ));
+            }
+            if identity
+                .guild_scope
+                .as_deref()
+                .is_some_and(|g| g.trim().is_empty())
+            {
+                return Err(ServiceError::InvalidArgument(
+                    "caller identity guild_scope must not be empty or whitespace".to_owned(),
                 ));
             }
             if seen
@@ -182,33 +196,38 @@ impl GrpcAuthPolicy {
     /// Scans every configured binding with constant-time comparison so timing
     /// does not reveal which entry matched.
     pub fn verify_metadata(&self, metadata: &MetadataMap) -> Result<CallerIdentity, ServiceError> {
-        let header = metadata.get("authorization").ok_or_else(|| {
+        let mut headers = metadata.get_all("authorization").iter();
+        let header = headers.next().ok_or_else(|| {
             ServiceError::Unauthenticated("missing authorization metadata".to_owned())
         })?;
+        if headers.next().is_some() {
+            return Err(ServiceError::Unauthenticated(
+                "multiple authorization headers are not allowed".to_owned(),
+            ));
+        }
         let raw = header.to_str().map_err(|_| {
             ServiceError::Unauthenticated("invalid authorization metadata encoding".to_owned())
         })?;
         let presented = raw.strip_prefix("Bearer ").ok_or_else(|| {
             ServiceError::Unauthenticated("authorization header must use Bearer scheme".to_owned())
         })?;
-        if presented.is_empty()
-            || presented
-                .bytes()
-                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-        {
+        if presented.is_empty() || presented.bytes().any(|b| !b.is_ascii_graphic()) {
             return Err(ServiceError::Unauthenticated(
                 "malformed bearer token".to_owned(),
             ));
         }
 
-        let mut matched: Option<CallerIdentity> = None;
-        for (expected, identity) in &self.tokens {
+        let mut matched_idx: Option<usize> = None;
+        for (idx, (expected, _identity)) in self.tokens.iter().enumerate() {
             if constant_time_eq(expected.as_bytes(), presented.as_bytes()) {
-                matched = Some(identity.clone());
+                matched_idx = Some(idx);
             }
         }
 
-        matched.ok_or_else(|| ServiceError::Unauthenticated("invalid bearer token".to_owned()))
+        matched_idx
+            .and_then(|idx| self.tokens.get(idx))
+            .map(|(_, identity)| identity.clone())
+            .ok_or_else(|| ServiceError::Unauthenticated("invalid bearer token".to_owned()))
     }
 }
 
@@ -247,10 +266,28 @@ pub fn extract_caller_identity<T>(request: &Request<T>) -> Result<&CallerIdentit
         .ok_or_else(|| ServiceError::Unauthenticated("missing verified caller identity".to_owned()))
 }
 
+/// Extracts the verified [`CallerIdentity`] and inner payload without cloning.
+///
+/// Always fails closed with `UNAUTHENTICATED` when missing.
+pub fn extract_identity_and_inner<T>(
+    request: Request<T>,
+) -> Result<(CallerIdentity, T), ServiceError> {
+    let (_metadata, mut extensions, inner) = request.into_parts();
+    let identity = extensions.remove::<CallerIdentity>().ok_or_else(|| {
+        ServiceError::Unauthenticated("missing verified caller identity".to_owned())
+    })?;
+    Ok((identity, inner))
+}
+
 /// Enforces `identity.guild_scope` for RPCs targeting a specific guild.
 pub fn verify_guild_scope(identity: &CallerIdentity, guild_id: &str) -> Result<(), ServiceError> {
+    if guild_id.trim().is_empty() {
+        return Err(ServiceError::InvalidArgument(
+            "guild_id must not be empty or whitespace".to_owned(),
+        ));
+    }
     if let Some(allowed) = identity.guild_scope.as_deref() {
-        if guild_id.is_empty() || !constant_time_eq(allowed.as_bytes(), guild_id.as_bytes()) {
+        if !constant_time_eq(allowed.as_bytes(), guild_id.as_bytes()) {
             return Err(ServiceError::PermissionDenied(
                 "caller identity is not authorized for target guild".to_owned(),
             ));
@@ -264,6 +301,13 @@ pub fn verify_optional_guild_scope(
     identity: &CallerIdentity,
     guild_id: Option<&str>,
 ) -> Result<(), ServiceError> {
+    if let Some(target) = guild_id {
+        if target.trim().is_empty() {
+            return Err(ServiceError::InvalidArgument(
+                "guild_id must not be empty or whitespace".to_owned(),
+            ));
+        }
+    }
     if let Some(allowed) = identity.guild_scope.as_deref() {
         let Some(target) = guild_id else {
             return Err(ServiceError::PermissionDenied(
@@ -304,14 +348,9 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Validates a client bearer token before attaching it to outgoing requests.
 pub(crate) fn validate_bearer_token(token: &str) -> Result<(), ServiceError> {
-    if token.is_empty()
-        || token
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-    {
+    if token.is_empty() || token.bytes().any(|b| !b.is_ascii_graphic()) {
         return Err(ServiceError::InvalidArgument(
-            "grpc bearer token must be non-empty and free of whitespace/control characters"
-                .to_owned(),
+            "grpc bearer token must be non-empty printable ASCII".to_owned(),
         ));
     }
     Ok(())
@@ -339,8 +378,9 @@ pub(crate) async fn connect_endpoint(
     config: &GrpcTransportConfig,
 ) -> Result<Channel, ServiceError> {
     config.validate()?;
-    config.validate_endpoint(endpoint)?;
-    Endpoint::from_shared(endpoint.to_owned())
+    let trimmed = endpoint.trim();
+    config.validate_endpoint(trimmed)?;
+    Endpoint::from_shared(trimmed.to_owned())
         .map_err(|e| ServiceError::InvalidArgument(e.to_string()))?
         .connect_timeout(config.connect_timeout)
         .timeout(config.rpc_timeout)

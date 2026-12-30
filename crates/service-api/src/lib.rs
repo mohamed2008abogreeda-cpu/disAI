@@ -533,21 +533,27 @@ impl GrpcSettingsServer {
             .max_encoding_message_size(config.max_encoding_message_size)
     }
 
-    /// Wraps this adapter with bearer-token authentication and message-size limits.
-    #[must_use]
+    /// Validates `config` and wraps this adapter with bearer-token auth and message-size limits.
     pub fn into_service_with_auth(
         self,
         policy: Arc<GrpcAuthPolicy>,
         config: &GrpcTransportConfig,
-    ) -> InterceptedService<
-        proto::fleet::settings::v1::settings_service_server::SettingsServiceServer<Self>,
-        GrpcAuthInterceptor,
+    ) -> Result<
+        InterceptedService<
+            proto::fleet::settings::v1::settings_service_server::SettingsServiceServer<Self>,
+            GrpcAuthInterceptor,
+        >,
+        ServiceError,
     > {
+        config.validate()?;
         let svc =
             proto::fleet::settings::v1::settings_service_server::SettingsServiceServer::new(self)
                 .max_decoding_message_size(config.max_decoding_message_size)
                 .max_encoding_message_size(config.max_encoding_message_size);
-        InterceptedService::new(svc, GrpcAuthInterceptor::new(policy))
+        Ok(InterceptedService::new(
+            svc,
+            GrpcAuthInterceptor::new(policy),
+        ))
     }
 }
 
@@ -557,11 +563,11 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
-        let _identity =
-            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
+        let (identity, _inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         let health = self
             .backend
-            .health_check(&request.into_inner().caller)
+            .health_check(&identity.service_id)
             .await
             .map_err(tonic::Status::from)?;
         Ok(tonic::Response::new(health_to_proto(&health)))
@@ -572,20 +578,25 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::GetSettingRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::GetSettingResponse>, tonic::Status>
     {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
+        let user_id = non_empty(inner.user_id);
         let server_id = non_empty(inner.server_id);
+        let bot_id = non_empty(inner.bot_id);
         grpc_security::verify_optional_guild_scope(&identity, server_id.as_deref())
             .map_err(tonic::Status::from)?;
+        if identity.guild_scope.is_some() && (user_id.is_some() || bot_id.is_some()) {
+            return Err(tonic::Status::permission_denied(
+                "guild-scoped caller cannot query user or bot settings",
+            ));
+        }
         let res = self
             .backend
             .get_setting(GetSettingReq {
                 key: inner.key,
-                user_id: non_empty(inner.user_id),
+                user_id,
                 server_id,
-                bot_id: non_empty(inner.bot_id),
+                bot_id,
             })
             .await
             .map_err(tonic::Status::from)?;
@@ -604,10 +615,8 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::SetSettingRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::SetSettingResponse>, tonic::Status>
     {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         let proto_scope = inner
             .scope
             .ok_or_else(|| tonic::Status::invalid_argument("missing scope"))?;
@@ -626,7 +635,7 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
                 key: inner.key,
                 scope,
                 value_json: inner.value_json,
-                updated_by: inner.updated_by,
+                updated_by: identity.actor_id,
             })
             .await
             .map_err(tonic::Status::from)?;
@@ -644,11 +653,12 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::ListSettingsRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::ListSettingsResponse>, tonic::Status>
     {
-        let _identity =
-            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
+        grpc_security::require_global_scope(&identity).map_err(tonic::Status::from)?;
         let items = self
             .backend
-            .list_settings(&request.into_inner().prefix)
+            .list_settings(&inner.prefix)
             .await
             .map_err(tonic::Status::from)?
             .into_iter()
@@ -670,7 +680,7 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
 }
 
 fn non_empty(value: String) -> Option<String> {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         None
     } else {
         Some(value)
@@ -724,7 +734,7 @@ fn scope_from_proto(scope: proto::fleet::common::v1::Scope) -> Result<Scope, Ser
     match kind {
         proto::fleet::common::v1::ScopeType::Global => Ok(Scope::Global),
         proto::fleet::common::v1::ScopeType::Bot => {
-            if scope.scope_id.is_empty() {
+            if scope.scope_id.trim().is_empty() {
                 return Err(ServiceError::InvalidArgument(
                     "bot scope requires scope_id".to_owned(),
                 ));
@@ -732,7 +742,7 @@ fn scope_from_proto(scope: proto::fleet::common::v1::Scope) -> Result<Scope, Ser
             Ok(Scope::Bot(scope.scope_id))
         }
         proto::fleet::common::v1::ScopeType::Server => {
-            if scope.scope_id.is_empty() {
+            if scope.scope_id.trim().is_empty() {
                 return Err(ServiceError::InvalidArgument(
                     "server scope requires scope_id".to_owned(),
                 ));
@@ -740,7 +750,7 @@ fn scope_from_proto(scope: proto::fleet::common::v1::Scope) -> Result<Scope, Ser
             Ok(Scope::Server(scope.scope_id))
         }
         proto::fleet::common::v1::ScopeType::User => {
-            if scope.scope_id.is_empty() {
+            if scope.scope_id.trim().is_empty() {
                 return Err(ServiceError::InvalidArgument(
                     "user scope requires scope_id".to_owned(),
                 ));

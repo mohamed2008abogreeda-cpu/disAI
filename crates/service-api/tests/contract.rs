@@ -189,7 +189,9 @@ async fn contract_suite_passes_over_grpc() {
         allow_insecure_plaintext: true,
         ..GrpcTransportConfig::default()
     };
-    let svc = GrpcSettingsServer::new(backend).into_service_with_auth(policy, &config);
+    let svc = GrpcSettingsServer::new(backend)
+        .into_service_with_auth(policy, &config)
+        .unwrap();
 
     let server_handle = tokio::spawn(async move {
         Server::builder()
@@ -466,7 +468,9 @@ async fn memory_contract_suite_passes_over_grpc() {
         allow_insecure_plaintext: true,
         ..GrpcTransportConfig::default()
     };
-    let svc = GrpcMemoryServer::new(backend).into_service_with_auth(policy, &config);
+    let svc = GrpcMemoryServer::new(backend)
+        .into_service_with_auth(policy, &config)
+        .unwrap();
 
     let server_handle = tokio::spawn(async move {
         Server::builder()

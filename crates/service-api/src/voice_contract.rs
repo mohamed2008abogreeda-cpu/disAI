@@ -440,20 +440,26 @@ impl GrpcVoiceServer {
             .max_encoding_message_size(config.max_encoding_message_size)
     }
 
-    /// Wraps this adapter with bearer-token authentication and message-size limits.
-    #[must_use]
+    /// Validates `config` and wraps this adapter with bearer-token auth and message-size limits.
     pub fn into_service_with_auth(
         self,
         policy: Arc<GrpcAuthPolicy>,
         config: &GrpcTransportConfig,
-    ) -> InterceptedService<
-        proto::fleet::voice::v1::voice_service_server::VoiceServiceServer<Self>,
-        GrpcAuthInterceptor,
+    ) -> Result<
+        InterceptedService<
+            proto::fleet::voice::v1::voice_service_server::VoiceServiceServer<Self>,
+            GrpcAuthInterceptor,
+        >,
+        ServiceError,
     > {
+        config.validate()?;
         let svc = proto::fleet::voice::v1::voice_service_server::VoiceServiceServer::new(self)
             .max_decoding_message_size(config.max_decoding_message_size)
             .max_encoding_message_size(config.max_encoding_message_size);
-        InterceptedService::new(svc, GrpcAuthInterceptor::new(policy))
+        Ok(InterceptedService::new(
+            svc,
+            GrpcAuthInterceptor::new(policy),
+        ))
     }
 }
 
@@ -463,11 +469,11 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
-        let _identity =
-            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
+        let (identity, _inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         let health = self
             .backend
-            .health_check(&request.into_inner().caller)
+            .health_check(&identity.service_id)
             .await
             .map_err(tonic::Status::from)?;
         Ok(tonic::Response::new(health_to_proto(&health)))
@@ -477,10 +483,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::JoinVoiceRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::JoinVoiceResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         grpc_security::verify_guild_scope(&identity, &inner.guild_id)
             .map_err(tonic::Status::from)?;
         let res = self
@@ -509,10 +513,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::LeaveVoiceRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::LeaveVoiceResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         grpc_security::verify_guild_scope(&identity, &inner.guild_id)
             .map_err(tonic::Status::from)?;
         let left = self
@@ -529,10 +531,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::SetDeafMeRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::SetDeafMeResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         grpc_security::verify_guild_scope(&identity, &inner.guild_id)
             .map_err(tonic::Status::from)?;
         let deafened = self
@@ -552,10 +552,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::AudioSegmentRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::AudioSegmentResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         grpc_security::verify_guild_scope(&identity, &inner.guild_id)
             .map_err(tonic::Status::from)?;
         let res = self
@@ -587,10 +585,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::SpeakTextRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::SpeakTextResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
-        let inner = request.into_inner();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         grpc_security::verify_guild_scope(&identity, &inner.guild_id)
             .map_err(tonic::Status::from)?;
         let res = self
@@ -617,11 +613,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::GetStudioConfigRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::StudioConfigMessage>, tonic::Status> {
-        let _identity =
-            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
+        grpc_security::require_global_scope(&identity).map_err(tonic::Status::from)?;
         let cfg = self
             .backend
-            .get_studio_config(&request.into_inner().persona_id)
+            .get_studio_config(&inner.persona_id)
             .await
             .map_err(tonic::Status::from)?;
         Ok(tonic::Response::new(studio_to_proto(cfg)))
@@ -631,13 +628,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::StudioConfigMessage>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::StudioConfigMessage>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)
-            .map_err(tonic::Status::from)?
-            .clone();
+        let (identity, inner) =
+            grpc_security::extract_identity_and_inner(request).map_err(tonic::Status::from)?;
         grpc_security::require_global_scope(&identity).map_err(tonic::Status::from)?;
         let saved = self
             .backend
-            .save_studio_config(studio_from_proto(request.into_inner()))
+            .save_studio_config(studio_from_proto(inner))
             .await
             .map_err(tonic::Status::from)?;
         Ok(tonic::Response::new(studio_to_proto(saved)))

@@ -176,7 +176,9 @@ async fn voice_contract_passes_in_process_and_over_grpc() {
         allow_insecure_plaintext: true,
         ..GrpcTransportConfig::default()
     };
-    let server = GrpcVoiceServer::new(grpc_svc).into_service_with_auth(policy, &config);
+    let server = GrpcVoiceServer::new(grpc_svc)
+        .into_service_with_auth(policy, &config)
+        .unwrap();
     let handle = tokio::spawn(async move {
         let _ = tonic::transport::Server::builder()
             .add_service(server)
