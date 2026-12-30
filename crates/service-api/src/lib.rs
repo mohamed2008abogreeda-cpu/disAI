@@ -613,9 +613,8 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
             .ok_or_else(|| tonic::Status::invalid_argument("missing scope"))?;
         let scope = scope_from_proto(proto_scope).map_err(tonic::Status::from)?;
         match &scope {
-            Scope::Server(guild_id) => {
-                grpc_security::verify_guild_scope(&identity, guild_id).map_err(tonic::Status::from)?
-            }
+            Scope::Server(guild_id) => grpc_security::verify_guild_scope(&identity, guild_id)
+                .map_err(tonic::Status::from)?,
             Scope::Global | Scope::Bot(_) | Scope::User(_) => {
                 grpc_security::require_global_scope(&identity).map_err(tonic::Status::from)?
             }

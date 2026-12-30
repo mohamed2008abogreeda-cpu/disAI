@@ -244,9 +244,7 @@ pub fn extract_caller_identity<T>(request: &Request<T>) -> Result<&CallerIdentit
     request
         .extensions()
         .get::<CallerIdentity>()
-        .ok_or_else(|| {
-            ServiceError::Unauthenticated("missing verified caller identity".to_owned())
-        })
+        .ok_or_else(|| ServiceError::Unauthenticated("missing verified caller identity".to_owned()))
 }
 
 /// Enforces `identity.guild_scope` for RPCs targeting a specific guild.
