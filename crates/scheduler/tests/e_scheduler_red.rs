@@ -117,7 +117,10 @@ async fn channel_delivery_failure_is_not_reported_delivered_and_retries_until_su
         .dispatch_due(ts("2026-03-08T10:30:00Z"), &delivery)
         .await
         .unwrap();
-    assert!(first.is_empty(), "failed channel send must not be reported as delivered");
+    assert!(
+        first.is_empty(),
+        "failed channel send must not be reported as delivered"
+    );
     assert_eq!(delivery.channel_count(), 0);
 
     delivery.set_fail_channel(false);
@@ -134,7 +137,10 @@ async fn channel_delivery_failure_is_not_reported_delivered_and_retries_until_su
         .dispatch_due(ts("2026-03-08T10:50:00Z"), &delivery)
         .await
         .unwrap();
-    assert!(third.is_empty(), "succeeded reminder must not be re-dispatched");
+    assert!(
+        third.is_empty(),
+        "succeeded reminder must not be re-dispatched"
+    );
 
     assert!(
         matches!(svc.cancel(&r.id, "alice"), Err(SchedulerError::NotFound(_))),
@@ -212,7 +218,10 @@ async fn repeated_delivery_failures_exhaust_retries_and_dead_letter() {
     for attempt in 0..10 {
         let tick = plus_secs(first_due, attempt * 7200);
         let sent = svc.dispatch_due(tick, &delivery).await.unwrap();
-        assert!(sent.is_empty(), "attempt {attempt} failed and must not report delivery");
+        assert!(
+            sent.is_empty(),
+            "attempt {attempt} failed and must not report delivery"
+        );
     }
 
     delivery.set_fail_channel(false);
@@ -275,7 +284,10 @@ async fn cancelled_reminder_cannot_be_cancelled_again_or_retried() {
         .dispatch_due(ts("2026-03-08T11:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert!(after_cancel.is_empty(), "cancelled reminder must never be retried or delivered");
+    assert!(
+        after_cancel.is_empty(),
+        "cancelled reminder must never be retried or delivered"
+    );
     assert_eq!(delivery.channel_count(), 0);
 }
 
@@ -341,7 +353,10 @@ fn parses_daily_arabic_schedule_with_digits_and_period_modifiers() {
     assert_eq!(riyadh_tmr_asr.due_at_utc, ts("2026-03-09T14:00:00Z"));
 
     let riyadh_fri_asr = parse_arabic_time("كل جمعة الساعة ٥ العصر", now, "Asia/Riyadh").unwrap();
-    assert_eq!(riyadh_fri_asr.rrule.as_deref(), Some("FREQ=WEEKLY;BYDAY=FR"));
+    assert_eq!(
+        riyadh_fri_asr.rrule.as_deref(),
+        Some("FREQ=WEEKLY;BYDAY=FR")
+    );
     assert_eq!(riyadh_fri_asr.due_at_utc, ts("2026-03-13T14:00:00Z"));
 
     // Trailing Arabic punctuation glued to the hour digit must not fall back to default 08:00.
@@ -438,7 +453,10 @@ async fn weekly_rrule_reschedules_and_can_be_cancelled() {
         .dispatch_due(ts("2026-04-03T13:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert!(fourth.is_empty(), "cancelled recurring reminder must stop firing");
+    assert!(
+        fourth.is_empty(),
+        "cancelled recurring reminder must stop firing"
+    );
 }
 
 #[tokio::test]
@@ -477,7 +495,11 @@ async fn weekly_rrule_preserves_local_wall_clock_across_dst_spring_forward() {
         .dispatch_due(ts("2026-03-13T20:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert_eq!(second.len(), 1, "weekly RRULE must fire at 16:00 EDT after spring-forward");
+    assert_eq!(
+        second.len(),
+        1,
+        "weekly RRULE must fire at 16:00 EDT after spring-forward"
+    );
 }
 
 #[tokio::test]
@@ -510,13 +532,20 @@ async fn weekly_rrule_preserves_local_wall_clock_across_dst_fall_back() {
         .dispatch_due(ts("2026-11-06T20:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert!(too_early.is_empty(), "weekly RRULE must not drift one hour early after fall-back");
+    assert!(
+        too_early.is_empty(),
+        "weekly RRULE must not drift one hour early after fall-back"
+    );
 
     let second = svc
         .dispatch_due(ts("2026-11-06T21:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert_eq!(second.len(), 1, "weekly RRULE must fire at 16:00 EST after fall-back");
+    assert_eq!(
+        second.len(),
+        1,
+        "weekly RRULE must fire at 16:00 EST after fall-back"
+    );
 }
 
 #[tokio::test]
@@ -560,7 +589,11 @@ async fn daily_rrule_dst_spring_forward_gap_is_deterministic() {
         .dispatch_due(ts("2026-03-09T06:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert_eq!(second.len(), 1, "daily RRULE must resume anchored 02:00 EDT the day after the gap");
+    assert_eq!(
+        second.len(),
+        1,
+        "daily RRULE must resume anchored 02:00 EDT the day after the gap"
+    );
 }
 
 #[tokio::test]
@@ -597,7 +630,10 @@ async fn daily_rrule_dst_fall_back_fold_is_deterministic_without_duplicate() {
         .dispatch_due(ts("2026-11-01T06:00:00Z"), &delivery)
         .await
         .unwrap();
-    assert!(duplicate.is_empty(), "daily RRULE must not fire twice on fall-back day");
+    assert!(
+        duplicate.is_empty(),
+        "daily RRULE must not fire twice on fall-back day"
+    );
 
     let next_day = svc
         .dispatch_due(ts("2026-11-02T06:00:00Z"), &delivery)
