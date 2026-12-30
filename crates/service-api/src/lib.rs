@@ -154,7 +154,10 @@ impl From<tonic::Status> for ServiceError {
             tonic::Code::ResourceExhausted | tonic::Code::OutOfRange => {
                 Self::ResourceExhausted(status.message().to_owned())
             }
-            tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => {
+            tonic::Code::Unavailable | tonic::Code::DeadlineExceeded | tonic::Code::Cancelled => {
+                Self::Transport(status.message().to_owned())
+            }
+            _ if status.message() == "Timeout expired" => {
                 Self::Transport(status.message().to_owned())
             }
             _ => Self::Internal(status.message().to_owned()),
