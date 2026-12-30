@@ -19,8 +19,7 @@ use tonic::transport::Channel;
 
 pub mod grpc_security;
 pub use grpc_security::{
-    CallerIdentity, GrpcAuthInterceptor, GrpcAuthPolicy, GrpcTransportConfig,
-    MIN_SERVICE_TOKEN_LEN,
+    CallerIdentity, GrpcAuthInterceptor, GrpcAuthPolicy, GrpcTransportConfig, MIN_SERVICE_TOKEN_LEN,
 };
 
 pub mod memory_contract;
@@ -558,7 +557,8 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
-        let _identity = grpc_security::extract_caller_identity(&request)?;
+        let _identity =
+            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
         let health = self
             .backend
             .health_check(&request.into_inner().caller)
@@ -572,10 +572,13 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::GetSettingRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::GetSettingResponse>, tonic::Status>
     {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
         let server_id = non_empty(inner.server_id);
-        grpc_security::verify_optional_guild_scope(&identity, server_id.as_deref())?;
+        grpc_security::verify_optional_guild_scope(&identity, server_id.as_deref())
+            .map_err(tonic::Status::from)?;
         let res = self
             .backend
             .get_setting(GetSettingReq {
@@ -601,16 +604,20 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::SetSettingRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::SetSettingResponse>, tonic::Status>
     {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
         let proto_scope = inner
             .scope
             .ok_or_else(|| tonic::Status::invalid_argument("missing scope"))?;
         let scope = scope_from_proto(proto_scope).map_err(tonic::Status::from)?;
         match &scope {
-            Scope::Server(guild_id) => grpc_security::verify_guild_scope(&identity, guild_id)?,
+            Scope::Server(guild_id) => {
+                grpc_security::verify_guild_scope(&identity, guild_id).map_err(tonic::Status::from)?
+            }
             Scope::Global | Scope::Bot(_) | Scope::User(_) => {
-                grpc_security::require_global_scope(&identity)?
+                grpc_security::require_global_scope(&identity).map_err(tonic::Status::from)?
             }
         }
 
@@ -638,7 +645,8 @@ impl proto::fleet::settings::v1::settings_service_server::SettingsService for Gr
         request: tonic::Request<proto::fleet::settings::v1::ListSettingsRequest>,
     ) -> Result<tonic::Response<proto::fleet::settings::v1::ListSettingsResponse>, tonic::Status>
     {
-        let _identity = grpc_security::extract_caller_identity(&request)?;
+        let _identity =
+            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
         let items = self
             .backend
             .list_settings(&request.into_inner().prefix)

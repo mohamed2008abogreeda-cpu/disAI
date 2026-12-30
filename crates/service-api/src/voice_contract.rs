@@ -463,7 +463,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::common::v1::HealthCheckRequest>,
     ) -> Result<tonic::Response<proto::fleet::common::v1::HealthCheckResponse>, tonic::Status> {
-        let _identity = grpc_security::extract_caller_identity(&request)?;
+        let _identity =
+            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
         let health = self
             .backend
             .health_check(&request.into_inner().caller)
@@ -476,9 +477,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::JoinVoiceRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::JoinVoiceResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
-        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)
+            .map_err(tonic::Status::from)?;
         let res = self
             .backend
             .join_channel(JoinVoiceReq {
@@ -505,9 +509,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::LeaveVoiceRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::LeaveVoiceResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
-        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)
+            .map_err(tonic::Status::from)?;
         let left = self
             .backend
             .leave_channel(&inner.bot_id, &inner.guild_id, &inner.reason)
@@ -522,9 +529,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::SetDeafMeRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::SetDeafMeResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
-        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)
+            .map_err(tonic::Status::from)?;
         let deafened = self
             .backend
             .set_deaf_me(&inner.guild_id, &inner.user_id, inner.deafened)
@@ -542,9 +552,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::AudioSegmentRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::AudioSegmentResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
-        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)
+            .map_err(tonic::Status::from)?;
         let res = self
             .backend
             .submit_audio_segment(AudioSegmentReq {
@@ -574,9 +587,12 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::SpeakTextRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::SpeakTextResponse>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
         let inner = request.into_inner();
-        grpc_security::verify_guild_scope(&identity, &inner.guild_id)?;
+        grpc_security::verify_guild_scope(&identity, &inner.guild_id)
+            .map_err(tonic::Status::from)?;
         let res = self
             .backend
             .speak_text(SpeakTextReq {
@@ -601,7 +617,8 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::GetStudioConfigRequest>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::StudioConfigMessage>, tonic::Status> {
-        let _identity = grpc_security::extract_caller_identity(&request)?;
+        let _identity =
+            grpc_security::extract_caller_identity(&request).map_err(tonic::Status::from)?;
         let cfg = self
             .backend
             .get_studio_config(&request.into_inner().persona_id)
@@ -614,8 +631,10 @@ impl proto::fleet::voice::v1::voice_service_server::VoiceService for GrpcVoiceSe
         &self,
         request: tonic::Request<proto::fleet::voice::v1::StudioConfigMessage>,
     ) -> Result<tonic::Response<proto::fleet::voice::v1::StudioConfigMessage>, tonic::Status> {
-        let identity = grpc_security::extract_caller_identity(&request)?.clone();
-        grpc_security::require_global_scope(&identity)?;
+        let identity = grpc_security::extract_caller_identity(&request)
+            .map_err(tonic::Status::from)?
+            .clone();
+        grpc_security::require_global_scope(&identity).map_err(tonic::Status::from)?;
         let saved = self
             .backend
             .save_studio_config(studio_from_proto(request.into_inner()))

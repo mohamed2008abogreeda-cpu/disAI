@@ -111,7 +111,11 @@ impl MemoryBackend for DummyMemoryBackend {
         Ok(false)
     }
 
-    async fn forget_me(&self, _user_id: &str, _actor_id: &str) -> Result<ForgetMeRes, ServiceError> {
+    async fn forget_me(
+        &self,
+        _user_id: &str,
+        _actor_id: &str,
+    ) -> Result<ForgetMeRes, ServiceError> {
         Ok(ForgetMeRes {
             deleted_memories: 0,
             deleted_profile: false,

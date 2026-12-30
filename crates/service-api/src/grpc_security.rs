@@ -163,7 +163,10 @@ impl GrpcAuthPolicy {
                     "caller identity service_id and actor_id must not be empty".to_owned(),
                 ));
             }
-            if seen.iter().any(|existing| constant_time_eq(existing.as_bytes(), token.as_bytes())) {
+            if seen
+                .iter()
+                .any(|existing| constant_time_eq(existing.as_bytes(), token.as_bytes()))
+            {
                 return Err(ServiceError::InvalidArgument(
                     "duplicate grpc bearer token in auth policy".to_owned(),
                 ));
@@ -178,22 +181,24 @@ impl GrpcAuthPolicy {
     ///
     /// Scans every configured binding with constant-time comparison so timing
     /// does not reveal which entry matched.
-    pub fn verify_metadata(&self, metadata: &MetadataMap) -> Result<CallerIdentity, Status> {
-        let header = metadata
-            .get("authorization")
-            .ok_or_else(|| Status::unauthenticated("missing authorization metadata"))?;
-        let raw = header
-            .to_str()
-            .map_err(|_| Status::unauthenticated("invalid authorization metadata encoding"))?;
-        let presented = raw
-            .strip_prefix("Bearer ")
-            .ok_or_else(|| Status::unauthenticated("authorization header must use Bearer scheme"))?;
+    pub fn verify_metadata(&self, metadata: &MetadataMap) -> Result<CallerIdentity, ServiceError> {
+        let header = metadata.get("authorization").ok_or_else(|| {
+            ServiceError::Unauthenticated("missing authorization metadata".to_owned())
+        })?;
+        let raw = header.to_str().map_err(|_| {
+            ServiceError::Unauthenticated("invalid authorization metadata encoding".to_owned())
+        })?;
+        let presented = raw.strip_prefix("Bearer ").ok_or_else(|| {
+            ServiceError::Unauthenticated("authorization header must use Bearer scheme".to_owned())
+        })?;
         if presented.is_empty()
             || presented
                 .bytes()
                 .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
         {
-            return Err(Status::unauthenticated("malformed bearer token"));
+            return Err(ServiceError::Unauthenticated(
+                "malformed bearer token".to_owned(),
+            ));
         }
 
         let mut matched: Option<CallerIdentity> = None;
@@ -203,7 +208,7 @@ impl GrpcAuthPolicy {
             }
         }
 
-        matched.ok_or_else(|| Status::unauthenticated("invalid bearer token"))
+        matched.ok_or_else(|| ServiceError::Unauthenticated("invalid bearer token".to_owned()))
     }
 }
 
@@ -223,7 +228,10 @@ impl GrpcAuthInterceptor {
 
 impl Interceptor for GrpcAuthInterceptor {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
-        let identity = self.policy.verify_metadata(request.metadata())?;
+        let identity = self
+            .policy
+            .verify_metadata(request.metadata())
+            .map_err(Status::from)?;
         request.extensions_mut().insert(identity);
         Ok(request)
     }
@@ -232,19 +240,21 @@ impl Interceptor for GrpcAuthInterceptor {
 /// Extracts the verified [`CallerIdentity`] injected by [`GrpcAuthInterceptor`].
 ///
 /// Always fails closed with `UNAUTHENTICATED` when missing.
-pub fn extract_caller_identity<T>(request: &Request<T>) -> Result<&CallerIdentity, Status> {
+pub fn extract_caller_identity<T>(request: &Request<T>) -> Result<&CallerIdentity, ServiceError> {
     request
         .extensions()
         .get::<CallerIdentity>()
-        .ok_or_else(|| Status::unauthenticated("missing verified caller identity"))
+        .ok_or_else(|| {
+            ServiceError::Unauthenticated("missing verified caller identity".to_owned())
+        })
 }
 
 /// Enforces `identity.guild_scope` for RPCs targeting a specific guild.
-pub fn verify_guild_scope(identity: &CallerIdentity, guild_id: &str) -> Result<(), Status> {
+pub fn verify_guild_scope(identity: &CallerIdentity, guild_id: &str) -> Result<(), ServiceError> {
     if let Some(allowed) = identity.guild_scope.as_deref() {
         if guild_id.is_empty() || !constant_time_eq(allowed.as_bytes(), guild_id.as_bytes()) {
-            return Err(Status::permission_denied(
-                "caller identity is not authorized for target guild",
+            return Err(ServiceError::PermissionDenied(
+                "caller identity is not authorized for target guild".to_owned(),
             ));
         }
     }
@@ -255,16 +265,16 @@ pub fn verify_guild_scope(identity: &CallerIdentity, guild_id: &str) -> Result<(
 pub fn verify_optional_guild_scope(
     identity: &CallerIdentity,
     guild_id: Option<&str>,
-) -> Result<(), Status> {
+) -> Result<(), ServiceError> {
     if let Some(allowed) = identity.guild_scope.as_deref() {
         let Some(target) = guild_id else {
-            return Err(Status::permission_denied(
-                "guild-scoped caller must specify its authorized guild",
+            return Err(ServiceError::PermissionDenied(
+                "guild-scoped caller must specify its authorized guild".to_owned(),
             ));
         };
         if !constant_time_eq(allowed.as_bytes(), target.as_bytes()) {
-            return Err(Status::permission_denied(
-                "caller identity is not authorized for target guild",
+            return Err(ServiceError::PermissionDenied(
+                "caller identity is not authorized for target guild".to_owned(),
             ));
         }
     }
@@ -272,10 +282,10 @@ pub fn verify_optional_guild_scope(
 }
 
 /// Rejects guild-scoped callers from invoking global/cross-guild mutations.
-pub fn require_global_scope(identity: &CallerIdentity) -> Result<(), Status> {
+pub fn require_global_scope(identity: &CallerIdentity) -> Result<(), ServiceError> {
     if identity.guild_scope.is_some() {
-        return Err(Status::permission_denied(
-            "guild-scoped caller is not authorized for global operation",
+        return Err(ServiceError::PermissionDenied(
+            "guild-scoped caller is not authorized for global operation".to_owned(),
         ));
     }
     Ok(())
