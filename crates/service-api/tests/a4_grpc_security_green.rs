@@ -564,7 +564,7 @@ async fn memory_and_voice_scope_enforcement_and_actor_override() {
     let mem_svc = GrpcMemoryServer::new(mem_backend.clone())
         .into_service_with_auth(auth_policy(), &cfg)
         .unwrap();
-    let mem_builder = cfg.server_builder().unwrap();
+    let mut mem_builder = cfg.server_builder().unwrap();
     let mem_server = tokio::spawn(async move {
         mem_builder
             .add_service(mem_svc)
@@ -704,7 +704,7 @@ async fn memory_and_voice_scope_enforcement_and_actor_override() {
     let voice_svc = GrpcVoiceServer::new(Arc::new(StubVoiceBackend))
         .into_service_with_auth(auth_policy(), &cfg)
         .unwrap();
-    let voice_builder = cfg.server_builder().unwrap();
+    let mut voice_builder = cfg.server_builder().unwrap();
     let voice_server = tokio::spawn(async move {
         voice_builder
             .add_service(voice_svc)
@@ -835,7 +835,7 @@ async fn oversized_payload_returns_resource_exhausted_and_slow_rpc_times_out() {
     let s_svc = GrpcSettingsServer::new(slow_backend)
         .into_service_with_auth(auth_policy(), &fast_cfg)
         .unwrap();
-    let s_builder = fast_cfg.server_builder().unwrap();
+    let mut s_builder = fast_cfg.server_builder().unwrap();
     let s_server = tokio::spawn(async move {
         s_builder
             .add_service(s_svc)
