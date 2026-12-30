@@ -62,7 +62,10 @@ impl JobState {
         matches!(
             (self, next),
             (Self::Pending, Self::Running | Self::Cancelled)
-                | (Self::RetryScheduled, Self::Running | Self::Cancelled | Self::DeadLetter)
+                | (
+                    Self::RetryScheduled,
+                    Self::Running | Self::Cancelled | Self::DeadLetter
+                )
                 | (
                     Self::Running,
                     Self::Succeeded
@@ -229,7 +232,9 @@ impl ReminderService {
         let clamped_policy = RetryPolicy {
             max_attempts: retry_policy.max_attempts.max(1),
             base_delay_secs: retry_policy.base_delay_secs.max(0),
-            max_delay_secs: retry_policy.max_delay_secs.max(retry_policy.base_delay_secs.max(0)),
+            max_delay_secs: retry_policy
+                .max_delay_secs
+                .max(retry_policy.base_delay_secs.max(0)),
         };
         Self {
             max_active_per_person: max_active_per_person.max(1),

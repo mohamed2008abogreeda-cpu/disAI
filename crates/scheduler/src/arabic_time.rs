@@ -528,7 +528,10 @@ fn strip_leading_waw_conjunction(word: &str) -> &str {
         "يومين",
         "ايام",
     ];
-    if let Some(rest) = word.strip_prefix('و').filter(|r| CONJUNCTIVE_WORDS.contains(r)) {
+    if let Some(rest) = word
+        .strip_prefix('و')
+        .filter(|r| CONJUNCTIVE_WORDS.contains(r))
+    {
         return rest;
     }
     word
@@ -624,7 +627,15 @@ fn apply_period_modifier(hour: i8, text: &str) -> i8 {
     let is_pm = tokens.iter().any(|t| {
         matches!(
             *t,
-            "العصر" | "عصر" | "المغرب" | "مغرب" | "العشاء" | "عشاء" | "مساء" | "بالمساء" | "مساءا"
+            "العصر"
+                | "عصر"
+                | "المغرب"
+                | "مغرب"
+                | "العشاء"
+                | "عشاء"
+                | "مساء"
+                | "بالمساء"
+                | "مساءا"
         )
     });
     let is_night = tokens
