@@ -375,8 +375,12 @@ fn verify_metadata_rejects_missing_wrong_and_duplicate_headers() {
 fn transport_config_validation_and_scheme_enforcement() {
     let default_cfg = GrpcTransportConfig::default();
     assert!(default_cfg.validate().is_ok());
-    assert!(default_cfg.validate_endpoint("https://svc.internal:443").is_ok());
-    assert!(default_cfg.validate_endpoint("http://127.0.0.1:50051").is_err());
+    assert!(default_cfg
+        .validate_endpoint("https://svc.internal:443")
+        .is_ok());
+    assert!(default_cfg
+        .validate_endpoint("http://127.0.0.1:50051")
+        .is_err());
     assert!(default_cfg.validate_endpoint("ftp://host:21").is_err());
     assert!(default_cfg.validate_endpoint("   ").is_err());
 
@@ -393,7 +397,9 @@ fn transport_config_validation_and_scheme_enforcement() {
     };
     assert!(bad_size.validate().is_err());
 
-    assert!(dev_config().validate_endpoint("http://127.0.0.1:50051").is_ok());
+    assert!(dev_config()
+        .validate_endpoint("http://127.0.0.1:50051")
+        .is_ok());
 }
 
 #[test]
@@ -406,7 +412,9 @@ fn constant_time_eq_behaves_correctly() {
         GLOBAL_TOKEN.as_bytes(),
         GUILD_A_TOKEN.as_bytes()
     ));
-    assert!(!service_api::grpc_security::constant_time_eq(b"abc", b"abcd"));
+    assert!(!service_api::grpc_security::constant_time_eq(
+        b"abc", b"abcd"
+    ));
 }
 
 #[tokio::test]
@@ -556,9 +564,9 @@ async fn memory_and_voice_scope_enforcement_and_actor_override() {
     let mem_svc = GrpcMemoryServer::new(mem_backend.clone())
         .into_service_with_auth(auth_policy(), &cfg)
         .unwrap();
+    let mem_builder = cfg.server_builder().unwrap();
     let mem_server = tokio::spawn(async move {
-        cfg.server_builder()
-            .unwrap()
+        mem_builder
             .add_service(mem_svc)
             .serve_with_incoming_shutdown(TcpListenerStream::new(mem_listener), async {
                 let _ = mem_rx.await;
@@ -696,9 +704,9 @@ async fn memory_and_voice_scope_enforcement_and_actor_override() {
     let voice_svc = GrpcVoiceServer::new(Arc::new(StubVoiceBackend))
         .into_service_with_auth(auth_policy(), &cfg)
         .unwrap();
+    let voice_builder = cfg.server_builder().unwrap();
     let voice_server = tokio::spawn(async move {
-        cfg.server_builder()
-            .unwrap()
+        voice_builder
             .add_service(voice_svc)
             .serve_with_incoming_shutdown(TcpListenerStream::new(voice_listener), async {
                 let _ = v_rx.await;
@@ -827,10 +835,9 @@ async fn oversized_payload_returns_resource_exhausted_and_slow_rpc_times_out() {
     let s_svc = GrpcSettingsServer::new(slow_backend)
         .into_service_with_auth(auth_policy(), &fast_cfg)
         .unwrap();
+    let s_builder = fast_cfg.server_builder().unwrap();
     let s_server = tokio::spawn(async move {
-        fast_cfg
-            .server_builder()
-            .unwrap()
+        s_builder
             .add_service(s_svc)
             .serve_with_incoming_shutdown(TcpListenerStream::new(s_listener), async {
                 let _ = s_rx.await;
