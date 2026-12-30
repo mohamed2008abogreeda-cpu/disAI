@@ -808,7 +808,8 @@ async fn oversized_payload_returns_resource_exhausted_and_slow_rpc_times_out() {
         ))
         .await
         .unwrap_err();
-    assert_eq!(status.code(), Code::ResourceExhausted);
+    // `tonic` returns `OUT_OF_RANGE` when a decoded gRPC frame exceeds `max_decoding_message_size`.
+    assert_eq!(status.code(), Code::OutOfRange);
     assert!(matches!(
         ServiceError::from(status),
         ServiceError::ResourceExhausted(_)

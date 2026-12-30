@@ -151,7 +151,9 @@ impl From<tonic::Status> for ServiceError {
             tonic::Code::InvalidArgument => Self::InvalidArgument(status.message().to_owned()),
             tonic::Code::Unauthenticated => Self::Unauthenticated(status.message().to_owned()),
             tonic::Code::PermissionDenied => Self::PermissionDenied(status.message().to_owned()),
-            tonic::Code::ResourceExhausted => Self::ResourceExhausted(status.message().to_owned()),
+            tonic::Code::ResourceExhausted | tonic::Code::OutOfRange => {
+                Self::ResourceExhausted(status.message().to_owned())
+            }
             tonic::Code::Unavailable | tonic::Code::DeadlineExceeded => {
                 Self::Transport(status.message().to_owned())
             }
