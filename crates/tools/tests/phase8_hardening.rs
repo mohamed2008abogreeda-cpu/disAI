@@ -38,7 +38,11 @@ fn parser_hardening_handles_malformed_and_oversized_inputs_without_panic() {
             Err(YouTubeError::UnsupportedHost),
         ),
         ("😂😂😂🔥🔥", "", Err(YouTubeError::InvalidUrl)),
-        (big.as_str(), expected_big.as_str(), Err(YouTubeError::InvalidUrl)),
+        (
+            big.as_str(),
+            expected_big.as_str(),
+            Err(YouTubeError::InvalidUrl),
+        ),
     ];
     for (sample, expected_norm, expected_url) in weird_cases {
         let len = sample.len();

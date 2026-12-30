@@ -8,7 +8,7 @@
 //! 4. CSRF & cookie-auth negative tests across POST, PUT, and DELETE mutations (missing, empty,
 //!    mismatched, truncated, cross-session CSRF tokens, and cross-origin `Origin` header with
 //!    missing/mismatched CSRF), verifying rejected mutations leave state unchanged.
-//! 5. Pending-TOTP session CSRF enforcement and route gating.
+//! 5. Owner cookie session without TOTP (mandatory TOTP removed in `59094ae`) and CSRF checks.
 //! 6. `Secure` cookie attribute behavior under `secure_cookies: true` and `x-forwarded-proto`.
 
 use auth_perms::{totp, AuthConfig, AuthPermsService};
@@ -47,6 +47,8 @@ struct ProtectedRoute {
     uri: &'static str,
     body_fn: Option<fn() -> Value>,
 }
+
+type RequestTarget = (Method, &'static str, Option<fn() -> Value>);
 
 fn empty_obj() -> Value {
     json!({})
@@ -750,7 +752,7 @@ async fn bootstrap_owner(app: &axum::Router) {
     assert_eq!(status, StatusCode::CREATED);
 }
 
-async fn login_pending_totp(app: &axum::Router) -> (String, String) {
+async fn login_owner_without_totp(app: &axum::Router) -> (String, String) {
     let (status, headers, login) = send_raw(
         app,
         Method::POST,
@@ -764,6 +766,7 @@ async fn login_pending_totp(app: &axum::Router) -> (String, String) {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(login.get("session_token").is_none());
+    assert_eq!(login["totp_enrollment_required"], false);
     let (_raw, token) = extract_session_cookie(&headers);
     let csrf = login["csrf_token"]
         .as_str()
@@ -774,7 +777,7 @@ async fn login_pending_totp(app: &axum::Router) -> (String, String) {
 
 async fn setup_full_owner_session(app: &axum::Router) -> (String, String) {
     bootstrap_owner(app).await;
-    let (temp_cookie, temp_csrf) = login_pending_totp(app).await;
+    let (temp_cookie, temp_csrf) = login_owner_without_totp(app).await;
 
     let (status, _hdrs, enroll) = send_raw(
         app,
@@ -858,7 +861,10 @@ fn openapi_operations_match_classified_auth_matrix() {
     let protected = protected_routes();
     for route in &protected {
         assert!(
-            classified.insert((route.method.as_str().to_owned(), route.openapi_path.to_owned())),
+            classified.insert((
+                route.method.as_str().to_owned(),
+                route.openapi_path.to_owned()
+            )),
             "duplicate or overlapping op {} {}",
             route.method,
             route.openapi_path
@@ -909,18 +915,34 @@ async fn invalid_credentials_and_malformed_auth_headers_return_401() {
     let app = setup_app(false).await;
 
     let cases: &[(&str, &str, &str)] = &[
-        (AUTHORIZATION.as_str(), "Bearer forged-token", "invalid_session"),
+        (
+            AUTHORIZATION.as_str(),
+            "Bearer forged-token",
+            "invalid_session",
+        ),
         (AUTHORIZATION.as_str(), "Bearer    ", "missing_session"),
-        (AUTHORIZATION.as_str(), "Basic dXNlcjpwYXNz", "missing_session"),
-        (COOKIE.as_str(), "fleet_session=forged-cookie-token", "invalid_session"),
+        (
+            AUTHORIZATION.as_str(),
+            "Basic dXNlcjpwYXNz",
+            "missing_session",
+        ),
+        (
+            COOKIE.as_str(),
+            "fleet_session=forged-cookie-token",
+            "invalid_session",
+        ),
         (COOKIE.as_str(), "fleet_session=", "missing_session"),
         (COOKIE.as_str(), "unrelated=abc", "missing_session"),
     ];
 
-    let targets: &[(Method, &str, Option<fn() -> Value>)] = &[
+    let targets: &[RequestTarget] = &[
         (Method::GET, "/api/v1/auth/me", None),
         (Method::GET, "/api/v1/secrets", None),
-        (Method::PUT, "/api/v1/settings/logs.retention_days", Some(setting_body)),
+        (
+            Method::PUT,
+            "/api/v1/settings/logs.retention_days",
+            Some(setting_body),
+        ),
         (Method::POST, "/api/v1/memory/backups/run", None),
     ];
 
@@ -1057,14 +1079,26 @@ async fn cookie_csrf_negative_tests_reject_mutations_and_preserve_state() {
     assert_eq!(status, StatusCode::OK);
     let initial_retention = initial_setting["value"].clone();
 
-    let mutations: &[(Method, &str, Option<fn() -> Value>)] = &[
+    let mutations: &[RequestTarget] = &[
         (Method::POST, "/api/v1/auth/invites", Some(empty_obj)),
         (Method::POST, "/api/v1/bots", Some(bot_body)),
         (Method::POST, "/api/v1/logs/events", Some(event_body)),
         (Method::POST, "/api/v1/memory/backups/run", None),
-        (Method::PUT, "/api/v1/settings/logs.retention_days", Some(setting_body)),
-        (Method::PUT, "/api/v1/secrets/csrf_test_secret", Some(secret_body)),
-        (Method::DELETE, "/api/v1/auth/sessions/nonexistent-session", None),
+        (
+            Method::PUT,
+            "/api/v1/settings/logs.retention_days",
+            Some(setting_body),
+        ),
+        (
+            Method::PUT,
+            "/api/v1/secrets/csrf_test_secret",
+            Some(secret_body),
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/auth/sessions/nonexistent-session",
+            None,
+        ),
         (Method::POST, "/api/v1/auth/logout-all", None),
         (Method::POST, "/api/v1/auth/logout", None),
     ];
@@ -1327,54 +1361,66 @@ async fn cookie_csrf_negative_tests_reject_mutations_and_preserve_state() {
 }
 
 #[tokio::test]
-async fn pending_totp_cookie_session_enforces_csrf_and_blocks_protected_routes() {
+async fn owner_cookie_session_without_totp_has_access_and_enforces_csrf() {
     let app = setup_app(false).await;
     bootstrap_owner(&app).await;
-    let (pending_cookie, pending_csrf) = login_pending_totp(&app).await;
+    let (session_cookie, csrf_token) = login_owner_without_totp(&app).await;
 
-    // GET /auth/me is allowed for pending-TOTP sessions without CSRF header.
-    let (status, _hdrs, _me) = send_raw(
+    // GET /auth/me reports totp_enrollment_required == false and needs no CSRF header.
+    let (status, _hdrs, me) = send_raw(
         &app,
         Method::GET,
         "/api/v1/auth/me",
-        &[(COOKIE.as_str(), &pending_cookie)],
+        &[(COOKIE.as_str(), &session_cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(me["totp_enrollment_required"], false);
+
+    // Mandatory TOTP was removed in commit 59094ae (owner decision #1), so owner sessions
+    // without TOTP are fully authenticated and can access protected GET routes.
+    let (status, _hdrs, _secrets) = send_raw(
+        &app,
+        Method::GET,
+        "/api/v1/secrets",
+        &[(COOKIE.as_str(), &session_cookie)],
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // Full-auth routes remain blocked even with a valid cookie and matching CSRF token.
-    let (status, _hdrs, err) = send_raw(
-        &app,
-        Method::GET,
-        "/api/v1/secrets",
-        &[(COOKIE.as_str(), &pending_cookie)],
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(err["error"], "totp_enrollment_required");
-
+    // Mutations on non-TOTP cookie sessions still enforce CSRF protection.
     let (status, _hdrs, err) = send_raw(
         &app,
         Method::PUT,
         "/api/v1/settings/logs.retention_days",
-        &[
-            (COOKIE.as_str(), &pending_cookie),
-            (CSRF_HEADER_NAME, &pending_csrf),
-        ],
+        &[(COOKIE.as_str(), &session_cookie)],
         Some(setting_body()),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(err["error"], "totp_enrollment_required");
+    assert_eq!(err["error"], "invalid_csrf_token");
 
-    // Pending-TOTP allowed mutations still require a matching CSRF token.
+    let (status, _hdrs, _updated) = send_raw(
+        &app,
+        Method::PUT,
+        "/api/v1/settings/logs.retention_days",
+        &[
+            (COOKIE.as_str(), &session_cookie),
+            (CSRF_HEADER_NAME, &csrf_token),
+        ],
+        Some(setting_body()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Optional TOTP and logout mutations still require a matching CSRF token.
     let (status, _hdrs, err) = send_raw(
         &app,
         Method::POST,
         "/api/v1/auth/totp/enroll",
-        &[(COOKIE.as_str(), &pending_cookie)],
+        &[(COOKIE.as_str(), &session_cookie)],
         None,
     )
     .await;
@@ -1386,7 +1432,7 @@ async fn pending_totp_cookie_session_enforces_csrf_and_blocks_protected_routes()
         Method::POST,
         "/api/v1/auth/totp/confirm",
         &[
-            (COOKIE.as_str(), &pending_cookie),
+            (COOKIE.as_str(), &session_cookie),
             (CSRF_HEADER_NAME, "wrong-csrf"),
         ],
         Some(totp_confirm_body()),
@@ -1399,7 +1445,7 @@ async fn pending_totp_cookie_session_enforces_csrf_and_blocks_protected_routes()
         &app,
         Method::POST,
         "/api/v1/auth/logout",
-        &[(COOKIE.as_str(), &pending_cookie)],
+        &[(COOKIE.as_str(), &session_cookie)],
         None,
     )
     .await;
@@ -1411,8 +1457,8 @@ async fn pending_totp_cookie_session_enforces_csrf_and_blocks_protected_routes()
         Method::POST,
         "/api/v1/auth/logout",
         &[
-            (COOKIE.as_str(), &pending_cookie),
-            (CSRF_HEADER_NAME, &pending_csrf),
+            (COOKIE.as_str(), &session_cookie),
+            (CSRF_HEADER_NAME, &csrf_token),
         ],
         None,
     )
