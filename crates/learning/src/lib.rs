@@ -540,7 +540,10 @@ impl LearningService {
             .get_mut(id)
             .ok_or_else(|| LearningError::NotFound(id.to_owned()))?;
         if let Some(raw_text) = text {
-            let trimmed: String = raw_text.chars().take(self.config.max_lesson_chars).collect();
+            let trimmed: String = raw_text
+                .chars()
+                .take(self.config.max_lesson_chars)
+                .collect();
             if is_instruction_like(&raw_text) || is_instruction_like(&trimmed) {
                 lesson.text = trimmed;
                 lesson.status = LessonStatus::Quarantined;
@@ -615,7 +618,10 @@ impl LearningService {
             sources: vec![source],
             updated_at_unix: now_unix,
         };
-        self.style_notes.insert((bot_id.to_owned(), guild_id, user_id.to_owned()), item.clone());
+        self.style_notes.insert(
+            (bot_id.to_owned(), guild_id, user_id.to_owned()),
+            item.clone(),
+        );
         Ok(item)
     }
 
@@ -967,8 +973,12 @@ mod tests {
         assert!(svc.reset_style_note_in_guild("bot-a", "g-b", "u1"));
         assert_eq!(svc.get_style_note("bot-a", "u1").unwrap().note, "ملاحظة أ");
 
-        assert!(svc.get_proposal_in_guild("bot-a", "g-a", &p_aa.id).is_some());
-        assert!(svc.get_proposal_in_guild("bot-a", "g-b", &p_aa.id).is_none());
+        assert!(svc
+            .get_proposal_in_guild("bot-a", "g-a", &p_aa.id)
+            .is_some());
+        assert!(svc
+            .get_proposal_in_guild("bot-a", "g-b", &p_aa.id)
+            .is_none());
         assert_eq!(svc.list_proposals_in_scope("bot-a", "g-a").len(), 1);
         assert_eq!(svc.list_proposals_in_scope("bot-a", "g-b").len(), 0);
     }
