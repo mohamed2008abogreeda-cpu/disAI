@@ -25,7 +25,10 @@ async fn voice_notices_deaf_me_and_explicit_consent_unpoisoned() {
     assert!(join.joined);
     assert_eq!(join.text_notice, JOIN_TEXT_NOTICE);
     assert_eq!(join.spoken_notice, JOIN_SPOKEN_NOTICE);
-    assert_eq!(svc.on_member_joined("b1", "g-ar", "u2"), Some(JOIN_SPOKEN_NOTICE));
+    assert_eq!(
+        svc.on_member_joined("b1", "g-ar", "u2"),
+        Some(JOIN_SPOKEN_NOTICE)
+    );
 
     let seg = |speaker_id: &str, transcript: &str, now_unix: u64| AudioSegmentReq {
         bot_id: "b1".to_owned(),

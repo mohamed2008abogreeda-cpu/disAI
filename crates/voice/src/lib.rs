@@ -17,7 +17,7 @@ use service_api::{
     SpeakTextReq, SpeakTextRes, StaticHealthBackend, VoiceBackend, VoiceStudioDto,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Static module descriptor for `voice`.
 pub const DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
@@ -205,6 +205,14 @@ pub fn validate_studio_config(cfg: &VoiceStudioDto) -> Result<(), ServiceError> 
     Ok(())
 }
 
+#[derive(Default)]
+struct VoiceState {
+    connections: HashMap<(String, String), VoiceConnection>,
+    deafened: HashSet<(String, String)>,
+    daily_decisions: HashMap<(String, u64), u32>,
+    studios: HashMap<String, VoiceStudioDto>,
+}
+
 /// In-memory voice service implementing [`VoiceBackend`] and [`HealthBackend`].
 /// Never persists raw audio to disk or database (I-8).
 pub struct VoiceService {
@@ -213,10 +221,7 @@ pub struct VoiceService {
     primary_tts: Arc<dyn TtsProvider>,
     fallback_tts: Arc<dyn TtsProvider>,
     daily_decision_cap: u32,
-    connections: Mutex<HashMap<(String, String), VoiceConnection>>,
-    deafened: Mutex<HashSet<(String, String)>>,
-    daily_decisions: Mutex<HashMap<(String, u64), u32>>,
-    studios: Mutex<HashMap<String, VoiceStudioDto>>,
+    state: Mutex<VoiceState>,
 }
 
 impl VoiceService {
@@ -234,11 +239,14 @@ impl VoiceService {
             primary_tts,
             fallback_tts,
             daily_decision_cap: daily_decision_cap.max(1),
-            connections: Mutex::new(HashMap::new()),
-            deafened: Mutex::new(HashSet::new()),
-            daily_decisions: Mutex::new(HashMap::new()),
-            studios: Mutex::new(HashMap::new()),
+            state: Mutex::new(VoiceState::default()),
         }
+    }
+
+    fn lock_state(&self) -> Result<MutexGuard<'_, VoiceState>, ServiceError> {
+        self.state
+            .lock()
+            .map_err(|_| ServiceError::Internal("voice state lock poisoned".to_owned()))
     }
 
     /// Creates a service wired with deterministic in-memory fakes for tests.
@@ -266,33 +274,37 @@ impl VoiceService {
         guild_id: &str,
         user_id: &str,
     ) -> Option<&'static str> {
-        let mut conns = self.connections.lock().ok()?;
-        let conn = conns.get_mut(&(bot_id.to_owned(), guild_id.to_owned()))?;
+        let mut state = self.state.lock().ok()?;
+        let key = (bot_id.to_owned(), guild_id.to_owned());
+        let conn = state.connections.get_mut(&key)?;
         conn.members.insert(user_id.to_owned());
         Some(JOIN_SPOKEN_NOTICE)
     }
 
     /// Records explicit one-click consent when a guild requires it.
     pub fn grant_explicit_consent(&self, bot_id: &str, guild_id: &str, user_id: &str) -> bool {
-        if let Ok(mut conns) = self.connections.lock() {
-            if let Some(conn) = conns.get_mut(&(bot_id.to_owned(), guild_id.to_owned())) {
-                conn.explicit_consent_given.insert(user_id.to_owned());
-                return true;
-            }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let key = (bot_id.to_owned(), guild_id.to_owned());
+        if let Some(conn) = state.connections.get_mut(&key) {
+            conn.explicit_consent_given.insert(user_id.to_owned());
+            return true;
         }
         false
     }
 
     /// Removes a member; automatically disconnects when the room empties.
     pub fn on_member_left(&self, bot_id: &str, guild_id: &str, user_id: &str) -> bool {
-        if let Ok(mut conns) = self.connections.lock() {
-            let key = (bot_id.to_owned(), guild_id.to_owned());
-            if let Some(conn) = conns.get_mut(&key) {
-                conn.members.remove(user_id);
-                if conn.members.is_empty() {
-                    conns.remove(&key);
-                    return true;
-                }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let key = (bot_id.to_owned(), guild_id.to_owned());
+        if let Some(conn) = state.connections.get_mut(&key) {
+            conn.members.remove(user_id);
+            if conn.members.is_empty() {
+                state.connections.remove(&key);
+                return true;
             }
         }
         false
@@ -301,9 +313,11 @@ impl VoiceService {
     /// Returns whether `(bot_id, guild_id)` currently holds a voice connection.
     #[must_use]
     pub fn is_connected(&self, bot_id: &str, guild_id: &str) -> bool {
-        self.connections
-            .lock()
-            .is_ok_and(|g| g.contains_key(&(bot_id.to_owned(), guild_id.to_owned())))
+        let key = (bot_id.to_owned(), guild_id.to_owned());
+        match self.state.lock() {
+            Ok(state) => state.connections.contains_key(&key),
+            Err(_) => false,
+        }
     }
 
     fn default_studio(persona_id: &str) -> VoiceStudioDto {
@@ -334,13 +348,10 @@ impl HealthBackend for VoiceService {
 impl VoiceBackend for VoiceService {
     async fn join_channel(&self, req: JoinVoiceReq) -> Result<JoinVoiceRes, ServiceError> {
         let key = (req.bot_id.clone(), req.guild_id.clone());
-        let mut conns = self
-            .connections
-            .lock()
-            .map_err(|_| ServiceError::Internal("connections lock poisoned".to_owned()))?;
-        let replaced_existing = conns.contains_key(&key);
+        let mut state = self.lock_state()?;
+        let replaced_existing = state.connections.contains_key(&key);
         let members: HashSet<String> = req.initial_human_members.into_iter().collect();
-        conns.insert(
+        state.connections.insert(
             key,
             VoiceConnection {
                 bot_id: req.bot_id,
@@ -366,13 +377,9 @@ impl VoiceBackend for VoiceService {
         guild_id: &str,
         _reason: &str,
     ) -> Result<bool, ServiceError> {
-        let mut conns = self
-            .connections
-            .lock()
-            .map_err(|_| ServiceError::Internal("connections lock poisoned".to_owned()))?;
-        Ok(conns
-            .remove(&(bot_id.to_owned(), guild_id.to_owned()))
-            .is_some())
+        let mut state = self.lock_state()?;
+        let key = (bot_id.to_owned(), guild_id.to_owned());
+        Ok(state.connections.remove(&key).is_some())
     }
 
     async fn set_deaf_me(
@@ -381,15 +388,12 @@ impl VoiceBackend for VoiceService {
         user_id: &str,
         deafened: bool,
     ) -> Result<bool, ServiceError> {
-        let mut set = self
-            .deafened
-            .lock()
-            .map_err(|_| ServiceError::Internal("deafened lock poisoned".to_owned()))?;
+        let mut state = self.lock_state()?;
         let key = (guild_id.to_owned(), user_id.to_owned());
         if deafened {
-            set.insert(key);
+            state.deafened.insert(key);
         } else {
-            set.remove(&key);
+            state.deafened.remove(&key);
         }
         Ok(deafened)
     }
@@ -407,64 +411,57 @@ impl VoiceBackend for VoiceService {
                 daily_decisions_used: 0,
             });
         }
-        let is_deaf = self
-            .deafened
-            .lock()
-            .is_ok_and(|g| g.contains(&(req.guild_id.clone(), req.speaker_id.clone())));
-        if is_deaf {
-            return Ok(AudioSegmentRes {
-                ignored: true,
-                ignore_reason: "deaf_me".to_owned(),
-                vad_speech_detected: false,
-                should_reply: false,
-                daily_decisions_used: 0,
-            });
-        }
-        let consent_missing = self.connections.lock().is_ok_and(|g| {
-            g.get(&(req.bot_id.clone(), req.guild_id.clone()))
-                .is_some_and(|c| {
-                    c.require_explicit_consent
-                        && !c.explicit_consent_given.contains(&req.speaker_id)
-                })
-        });
-        if consent_missing {
-            return Ok(AudioSegmentRes {
-                ignored: true,
-                ignore_reason: "explicit_consent_required".to_owned(),
-                vad_speech_detected: false,
-                should_reply: false,
-                daily_decisions_used: 0,
-            });
-        }
 
-        // Ephemeral PCM is inspected in memory only and dropped when `req` returns.
-        if !self.vad.is_speech(&req.pcm_samples) {
-            return Ok(AudioSegmentRes {
-                ignored: true,
-                ignore_reason: "silence_vad".to_owned(),
-                vad_speech_detected: false,
-                should_reply: false,
-                daily_decisions_used: 0,
-            });
-        }
-
-        if !voice_pre_filter(&req.transcript, &req.bot_names, false) {
-            return Ok(AudioSegmentRes {
-                ignored: true,
-                ignore_reason: "pre_filter_miss".to_owned(),
-                vad_speech_detected: true,
-                should_reply: false,
-                daily_decisions_used: 0,
-            });
-        }
-
-        let day_bucket = req.now_unix / 86_400;
         let used = {
-            let mut map = self
-                .daily_decisions
-                .lock()
-                .map_err(|_| ServiceError::Internal("decisions lock poisoned".to_owned()))?;
-            let count = map.entry((req.bot_id.clone(), day_bucket)).or_insert(0);
+            let mut state = self.lock_state()?;
+            let deaf_key = (req.guild_id.clone(), req.speaker_id.clone());
+            if state.deafened.contains(&deaf_key) {
+                return Ok(AudioSegmentRes {
+                    ignored: true,
+                    ignore_reason: "deaf_me".to_owned(),
+                    vad_speech_detected: false,
+                    should_reply: false,
+                    daily_decisions_used: 0,
+                });
+            }
+            let conn_key = (req.bot_id.clone(), req.guild_id.clone());
+            let consent_missing = state.connections.get(&conn_key).is_some_and(|c| {
+                c.require_explicit_consent && !c.explicit_consent_given.contains(&req.speaker_id)
+            });
+            if consent_missing {
+                return Ok(AudioSegmentRes {
+                    ignored: true,
+                    ignore_reason: "explicit_consent_required".to_owned(),
+                    vad_speech_detected: false,
+                    should_reply: false,
+                    daily_decisions_used: 0,
+                });
+            }
+
+            // Ephemeral PCM is inspected in memory only and dropped when `req` returns.
+            if !self.vad.is_speech(&req.pcm_samples) {
+                return Ok(AudioSegmentRes {
+                    ignored: true,
+                    ignore_reason: "silence_vad".to_owned(),
+                    vad_speech_detected: false,
+                    should_reply: false,
+                    daily_decisions_used: 0,
+                });
+            }
+
+            if !voice_pre_filter(&req.transcript, &req.bot_names, false) {
+                return Ok(AudioSegmentRes {
+                    ignored: true,
+                    ignore_reason: "pre_filter_miss".to_owned(),
+                    vad_speech_detected: true,
+                    should_reply: false,
+                    daily_decisions_used: 0,
+                });
+            }
+
+            let day_bucket = req.now_unix / 86_400;
+            let decision_key = (req.bot_id.clone(), day_bucket);
+            let count = state.daily_decisions.entry(decision_key).or_insert(0);
             if *count >= self.daily_decision_cap {
                 return Ok(AudioSegmentRes {
                     ignored: true,
@@ -518,11 +515,9 @@ impl VoiceBackend for VoiceService {
     }
 
     async fn get_studio_config(&self, persona_id: &str) -> Result<VoiceStudioDto, ServiceError> {
-        let map = self
+        let state = self.lock_state()?;
+        Ok(state
             .studios
-            .lock()
-            .map_err(|_| ServiceError::Internal("studios lock poisoned".to_owned()))?;
-        Ok(map
             .get(persona_id)
             .cloned()
             .unwrap_or_else(|| Self::default_studio(persona_id)))
@@ -533,11 +528,8 @@ impl VoiceBackend for VoiceService {
         cfg: VoiceStudioDto,
     ) -> Result<VoiceStudioDto, ServiceError> {
         validate_studio_config(&cfg)?;
-        let mut map = self
-            .studios
-            .lock()
-            .map_err(|_| ServiceError::Internal("studios lock poisoned".to_owned()))?;
-        map.insert(cfg.persona_id.clone(), cfg.clone());
+        let mut state = self.lock_state()?;
+        state.studios.insert(cfg.persona_id.clone(), cfg.clone());
         Ok(cfg)
     }
 }
@@ -607,7 +599,10 @@ mod fail_closed_red_tests {
         assert!(join.joined);
         assert_eq!(join.text_notice, JOIN_TEXT_NOTICE);
         assert_eq!(join.spoken_notice, JOIN_SPOKEN_NOTICE);
-        assert_eq!(svc.on_member_joined("b1", "g1", "u2"), Some(JOIN_SPOKEN_NOTICE));
+        assert_eq!(
+            svc.on_member_joined("b1", "g1", "u2"),
+            Some(JOIN_SPOKEN_NOTICE)
+        );
 
         let res = svc
             .submit_audio_segment(speech_req(
@@ -643,7 +638,7 @@ mod fail_closed_red_tests {
         assert!(blocked.ignored);
         assert_eq!(blocked.ignore_reason, "deaf_me");
 
-        poison_mutex(&svc.deafened);
+        poison_mutex(&svc.state);
 
         let after = svc
             .submit_audio_segment(speech_req("b1", "g1", "u1", "hey salem", &["salem"], 1_001))
@@ -665,7 +660,7 @@ mod fail_closed_red_tests {
         assert!(blocked.ignored);
         assert_eq!(blocked.ignore_reason, "explicit_consent_required");
 
-        poison_mutex(&svc.connections);
+        poison_mutex(&svc.state);
 
         let after = svc
             .submit_audio_segment(speech_req("b1", "g1", "u2", "hey salem", &["salem"], 1_001))
@@ -692,7 +687,7 @@ mod fail_closed_red_tests {
             .set_deaf_me("g-ar", "u1", true)
             .await
             .expect("set_deaf_me should succeed"));
-        poison_mutex(&svc.deafened);
+        poison_mutex(&svc.state);
 
         let after = svc
             .submit_audio_segment(speech_req("b1", "g-ar", "u1", transcript, &names, 1_001))
@@ -716,7 +711,7 @@ mod fail_closed_red_tests {
         assert!(blocked.ignored);
         assert_eq!(blocked.ignore_reason, "explicit_consent_required");
 
-        poison_mutex(&svc.connections);
+        poison_mutex(&svc.state);
 
         let after = svc
             .submit_audio_segment(speech_req("b1", "g-ar", "u2", transcript, &names, 1_001))
@@ -731,18 +726,16 @@ mod fail_closed_red_tests {
             .await
             .expect("join should succeed");
 
-        poison_mutex(&svc.connections);
+        poison_mutex(&svc.state);
         assert!(svc.join_channel(join_req("b1", "g2", false)).await.is_err());
         assert!(svc.leave_channel("b1", "g1", "test").await.is_err());
         assert!(svc.on_member_joined("b1", "g1", "u2").is_none());
         assert!(!svc.is_connected("b1", "g1"));
         assert!(!svc.grant_explicit_consent("b1", "g1", "u2"));
-
-        poison_mutex(&svc.deafened);
         assert!(svc.set_deaf_me("g1", "u1", true).await.is_err());
 
         let svc_decisions = VoiceService::with_fakes(5, false);
-        poison_mutex(&svc_decisions.daily_decisions);
+        poison_mutex(&svc_decisions.state);
         let res = svc_decisions
             .submit_audio_segment(speech_req(
                 "b1",
@@ -756,7 +749,7 @@ mod fail_closed_red_tests {
         assert_segment_denied(res, "poisoned daily_decisions lock");
 
         let svc_studios = VoiceService::with_fakes(5, false);
-        poison_mutex(&svc_studios.studios);
+        poison_mutex(&svc_studios.state);
         assert!(svc_studios.get_studio_config("p1").await.is_err());
         assert!(svc_studios
             .save_studio_config(VoiceService::default_studio("p1"))
