@@ -541,3 +541,226 @@ impl VoiceBackend for VoiceService {
         Ok(cfg)
     }
 }
+
+#[cfg(test)]
+mod fail_closed_red_tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    fn poison_mutex<T>(lock: &Mutex<T>) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(_guard) = lock.lock() {
+                panic!("intentional mutex poison for Task D fail-closed test");
+            }
+        }));
+        assert!(outcome.is_err(), "expected panic while holding mutex guard");
+        assert!(lock.is_poisoned(), "mutex must be poisoned after panic");
+    }
+
+    fn join_req(bot_id: &str, guild_id: &str, require_explicit_consent: bool) -> JoinVoiceReq {
+        JoinVoiceReq {
+            bot_id: bot_id.to_owned(),
+            guild_id: guild_id.to_owned(),
+            channel_id: "vc-1".to_owned(),
+            trigger: "command".to_owned(),
+            require_explicit_consent,
+            initial_human_members: vec!["u1".to_owned()],
+        }
+    }
+
+    fn speech_req(
+        bot_id: &str,
+        guild_id: &str,
+        speaker_id: &str,
+        transcript: &str,
+        bot_names: &[&str],
+        now_unix: u64,
+    ) -> AudioSegmentReq {
+        AudioSegmentReq {
+            bot_id: bot_id.to_owned(),
+            guild_id: guild_id.to_owned(),
+            speaker_id: speaker_id.to_owned(),
+            speaker_is_bot: false,
+            pcm_samples: vec![2_000; 16],
+            transcript: transcript.to_owned(),
+            bot_names: bot_names.iter().copied().map(str::to_owned).collect(),
+            now_unix,
+        }
+    }
+
+    fn assert_segment_denied(res: Result<AudioSegmentRes, ServiceError>, ctx: &str) {
+        if let Ok(seg) = res {
+            assert!(
+                seg.ignored && !seg.should_reply,
+                "{ctx}: expected Err or ignored=true/should_reply=false, got {seg:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn voice_notice_and_arabic_speech_positive_unpoisoned() {
+        let svc = VoiceService::with_fakes(3, false);
+        let join = svc
+            .join_channel(join_req("b1", "g1", false))
+            .await
+            .expect("join should succeed under unpoisoned lock");
+        assert!(join.joined);
+        assert_eq!(join.text_notice, JOIN_TEXT_NOTICE);
+        assert_eq!(join.spoken_notice, JOIN_SPOKEN_NOTICE);
+        assert_eq!(svc.on_member_joined("b1", "g1", "u2"), Some(JOIN_SPOKEN_NOTICE));
+
+        let res = svc
+            .submit_audio_segment(speech_req(
+                "b1",
+                "g1",
+                "u1",
+                "يا سالم، هل تسمعني الآن؟",
+                &["سالم"],
+                1_000,
+            ))
+            .await
+            .expect("audio check should succeed under unpoisoned lock");
+        assert!(!res.ignored);
+        assert!(res.should_reply);
+        assert_eq!(res.daily_decisions_used, 1);
+    }
+
+    #[tokio::test]
+    async fn voice_denies_deafened_user_when_deafened_lock_poisoned() {
+        let svc = VoiceService::with_fakes(5, false);
+        svc.join_channel(join_req("b1", "g1", false))
+            .await
+            .expect("join should succeed");
+        assert!(svc
+            .set_deaf_me("g1", "u1", true)
+            .await
+            .expect("set_deaf_me should succeed"));
+
+        let blocked = svc
+            .submit_audio_segment(speech_req("b1", "g1", "u1", "hey salem", &["salem"], 1_000))
+            .await
+            .expect("unpoisoned deaf check should succeed");
+        assert!(blocked.ignored);
+        assert_eq!(blocked.ignore_reason, "deaf_me");
+
+        poison_mutex(&svc.deafened);
+
+        let after = svc
+            .submit_audio_segment(speech_req("b1", "g1", "u1", "hey salem", &["salem"], 1_001))
+            .await;
+        assert_segment_denied(after, "poisoned deafened lock");
+    }
+
+    #[tokio::test]
+    async fn voice_denies_unconsented_user_when_connections_lock_poisoned() {
+        let svc = VoiceService::with_fakes(5, false);
+        svc.join_channel(join_req("b1", "g1", true))
+            .await
+            .expect("join should succeed");
+
+        let blocked = svc
+            .submit_audio_segment(speech_req("b1", "g1", "u2", "hey salem", &["salem"], 1_000))
+            .await
+            .expect("unpoisoned consent check should succeed");
+        assert!(blocked.ignored);
+        assert_eq!(blocked.ignore_reason, "explicit_consent_required");
+
+        poison_mutex(&svc.connections);
+
+        let after = svc
+            .submit_audio_segment(speech_req("b1", "g1", "u2", "hey salem", &["salem"], 1_001))
+            .await;
+        assert_segment_denied(after, "poisoned connections lock");
+    }
+
+    #[tokio::test]
+    async fn voice_denies_arabic_transcript_when_deafened_lock_poisoned() {
+        let svc = VoiceService::with_fakes(5, false);
+        svc.join_channel(join_req("b1", "g-ar", false))
+            .await
+            .expect("join should succeed");
+        let transcript = "يا سالم، هل تسمعني الآن؟";
+        let names = ["سالم"];
+
+        let ok = svc
+            .submit_audio_segment(speech_req("b1", "g-ar", "u1", transcript, &names, 1_000))
+            .await
+            .expect("unpoisoned Arabic transcript should succeed");
+        assert!(!ok.ignored && ok.should_reply);
+
+        assert!(svc
+            .set_deaf_me("g-ar", "u1", true)
+            .await
+            .expect("set_deaf_me should succeed"));
+        poison_mutex(&svc.deafened);
+
+        let after = svc
+            .submit_audio_segment(speech_req("b1", "g-ar", "u1", transcript, &names, 1_001))
+            .await;
+        assert_segment_denied(after, "Arabic transcript with poisoned deafened lock");
+    }
+
+    #[tokio::test]
+    async fn voice_denies_arabic_transcript_when_connections_lock_poisoned() {
+        let svc = VoiceService::with_fakes(5, false);
+        svc.join_channel(join_req("b1", "g-ar", true))
+            .await
+            .expect("join should succeed");
+        let transcript = "يا سالم، أخبرني ما الجديد؟";
+        let names = ["سالم"];
+
+        let blocked = svc
+            .submit_audio_segment(speech_req("b1", "g-ar", "u2", transcript, &names, 1_000))
+            .await
+            .expect("unpoisoned consent check should block Arabic transcript");
+        assert!(blocked.ignored);
+        assert_eq!(blocked.ignore_reason, "explicit_consent_required");
+
+        poison_mutex(&svc.connections);
+
+        let after = svc
+            .submit_audio_segment(speech_req("b1", "g-ar", "u2", transcript, &names, 1_001))
+            .await;
+        assert_segment_denied(after, "Arabic transcript with poisoned connections lock");
+    }
+
+    #[tokio::test]
+    async fn voice_refuses_join_leave_notice_deaf_and_decisions_when_poisoned() {
+        let svc = VoiceService::with_fakes(5, false);
+        svc.join_channel(join_req("b1", "g1", false))
+            .await
+            .expect("join should succeed");
+
+        poison_mutex(&svc.connections);
+        assert!(svc.join_channel(join_req("b1", "g2", false)).await.is_err());
+        assert!(svc.leave_channel("b1", "g1", "test").await.is_err());
+        assert!(svc.on_member_joined("b1", "g1", "u2").is_none());
+        assert!(!svc.is_connected("b1", "g1"));
+        assert!(!svc.grant_explicit_consent("b1", "g1", "u2"));
+
+        poison_mutex(&svc.deafened);
+        assert!(svc.set_deaf_me("g1", "u1", true).await.is_err());
+
+        let svc_decisions = VoiceService::with_fakes(5, false);
+        poison_mutex(&svc_decisions.daily_decisions);
+        let res = svc_decisions
+            .submit_audio_segment(speech_req(
+                "b1",
+                "g1",
+                "u1",
+                "يا سالم، اختبار",
+                &["سالم"],
+                1_000,
+            ))
+            .await;
+        assert_segment_denied(res, "poisoned daily_decisions lock");
+
+        let svc_studios = VoiceService::with_fakes(5, false);
+        poison_mutex(&svc_studios.studios);
+        assert!(svc_studios.get_studio_config("p1").await.is_err());
+        assert!(svc_studios
+            .save_studio_config(VoiceService::default_studio("p1"))
+            .await
+            .is_err());
+    }
+}

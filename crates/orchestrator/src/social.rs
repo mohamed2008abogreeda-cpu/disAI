@@ -378,3 +378,218 @@ pub struct SocialUsageStats {
     pub roast_turns: u64,
     pub utility_calls: u64,
 }
+
+#[cfg(test)]
+mod fail_closed_red_tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    fn poison_mutex<T>(lock: &Mutex<T>) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            if let Ok(_guard) = lock.lock() {
+                panic!("intentional mutex poison for Task D fail-closed test");
+            }
+        }));
+        assert!(outcome.is_err(), "expected panic while holding mutex guard");
+        assert!(lock.is_poisoned(), "mutex must be poisoned after panic");
+    }
+
+    fn bot_req<'a>(
+        guild_id: &'a str,
+        channel_id: &'a str,
+        bot_id: &'a str,
+        content: &'a str,
+        bot_names: &'a [String],
+        is_direct_reply: bool,
+        now_unix: u64,
+    ) -> BotToBotRequest<'a> {
+        BotToBotRequest {
+            guild_id,
+            channel_id,
+            bot_id,
+            content,
+            bot_names,
+            is_direct_reply,
+            now_unix,
+        }
+    }
+
+    #[test]
+    fn social_guard_allows_within_cap_and_enforces_cooldown_unpoisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig {
+            max_consecutive_turns: 2,
+            bot_cooldown_secs: 8,
+            daily_budget_per_guild: 5,
+        });
+        let names = vec!["سالم".to_owned()];
+
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "يا سالم؟", &names, false, 100)),
+            BotToBotDecision::Allow { chain_turn: 1 }
+        );
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "سالم", &names, false, 103)),
+            BotToBotDecision::CooldownActive { remaining_secs: 5 }
+        );
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "سالم", &names, false, 110)),
+            BotToBotDecision::Allow { chain_turn: 2 }
+        );
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "سالم", &names, false, 120)),
+            BotToBotDecision::ChainCapReached(2)
+        );
+    }
+
+    #[test]
+    fn bot_to_bot_denies_when_halted_channels_lock_poisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig::default());
+        let names = vec!["salem".to_owned()];
+        guard.stop_channel("c1");
+        poison_mutex(&guard.halted_channels);
+
+        let decision =
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 100));
+        assert!(
+            !matches!(decision, BotToBotDecision::Allow { .. }),
+            "poisoned halted_channels lock must fail closed, got {decision:?}"
+        );
+    }
+
+    #[test]
+    fn bot_to_bot_denies_when_channel_chain_lock_poisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig {
+            max_consecutive_turns: 1,
+            bot_cooldown_secs: 8,
+            daily_budget_per_guild: 10,
+        });
+        let names = vec!["salem".to_owned()];
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 100)),
+            BotToBotDecision::Allow { chain_turn: 1 }
+        );
+        poison_mutex(&guard.channel_chain);
+
+        let decision =
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 200));
+        assert!(
+            !matches!(decision, BotToBotDecision::Allow { .. }),
+            "poisoned channel_chain lock must fail closed, got {decision:?}"
+        );
+    }
+
+    #[test]
+    fn bot_to_bot_denies_when_bot_last_reply_lock_poisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig {
+            max_consecutive_turns: 5,
+            bot_cooldown_secs: 8,
+            daily_budget_per_guild: 10,
+        });
+        let names = vec!["salem".to_owned()];
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 100)),
+            BotToBotDecision::Allow { chain_turn: 1 }
+        );
+        poison_mutex(&guard.bot_last_reply);
+
+        let decision =
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 102));
+        assert!(
+            !matches!(decision, BotToBotDecision::Allow { .. }),
+            "poisoned bot_last_reply lock must fail closed, got {decision:?}"
+        );
+    }
+
+    #[test]
+    fn bot_to_bot_denies_when_guild_daily_calls_lock_poisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig {
+            max_consecutive_turns: 5,
+            bot_cooldown_secs: 8,
+            daily_budget_per_guild: 1,
+        });
+        let names = vec!["salem".to_owned()];
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 100)),
+            BotToBotDecision::Allow { chain_turn: 1 }
+        );
+        guard.on_human_message("c1");
+        poison_mutex(&guard.guild_daily_calls);
+
+        let decision =
+            guard.check_and_reserve(bot_req("g1", "c1", "bot-a", "salem", &names, true, 200));
+        assert!(
+            !matches!(decision, BotToBotDecision::Allow { .. }),
+            "poisoned guild_daily_calls lock must fail closed, got {decision:?}"
+        );
+    }
+
+    #[test]
+    fn bot_to_bot_denies_arabic_message_when_halted_lock_poisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig::default());
+        let names = vec!["سالم".to_owned(), "نورة".to_owned()];
+        let msg = "يا سالم، ممكن ترد عليّ لو سمحت؟";
+        guard.stop_channel("ch-ar");
+        poison_mutex(&guard.halted_channels);
+
+        let decision =
+            guard.check_and_reserve(bot_req("g-ar", "ch-ar", "bot-ar", msg, &names, false, 300));
+        assert!(
+            !matches!(decision, BotToBotDecision::Allow { .. }),
+            "Arabic turn must be denied when halted_channels is poisoned, got {decision:?}"
+        );
+    }
+
+    #[test]
+    fn bot_to_bot_denies_arabic_message_when_budget_lock_poisoned() {
+        let guard = BotToBotGuard::new(BotToBotConfig {
+            max_consecutive_turns: 5,
+            bot_cooldown_secs: 8,
+            daily_budget_per_guild: 1,
+        });
+        let names = vec!["سالم".to_owned()];
+        let msg = "يا سالم، إيه رأيك في الموضوع؟";
+        assert_eq!(
+            guard.check_and_reserve(bot_req("g-ar", "ch-ar", "bot-ar", msg, &names, false, 100)),
+            BotToBotDecision::Allow { chain_turn: 1 }
+        );
+        guard.on_human_message("ch-ar");
+        poison_mutex(&guard.guild_daily_calls);
+
+        let decision =
+            guard.check_and_reserve(bot_req("g-ar", "ch-ar", "bot-ar", msg, &names, false, 200));
+        assert!(
+            !matches!(decision, BotToBotDecision::Allow { .. }),
+            "Arabic turn must be denied when guild_daily_calls is poisoned, got {decision:?}"
+        );
+    }
+
+    #[test]
+    fn proactive_dm_denies_when_daily_sent_lock_poisoned() {
+        let dm = ProactiveDmController::new(1);
+        dm.set_opt_in("u1", true);
+        assert!(dm.try_prepare("u1", "أهلاً بك!", 1_000).is_some());
+        poison_mutex(&dm.daily_sent);
+
+        let payload = dm.try_prepare("u1", "رسالة عربية إضافية", 1_100);
+        assert!(payload.is_none(), "poisoned daily_sent lock must fail closed, got {payload:?}");
+    }
+
+    #[test]
+    fn proactive_dm_denies_when_opted_in_lock_poisoned() {
+        let dm = ProactiveDmController::new(3);
+        dm.set_opt_in("u1", true);
+        poison_mutex(&dm.opted_in);
+
+        assert!(!dm.is_opted_in("u1"));
+        assert!(dm.try_prepare("u1", "أهلاً بك!", 1_000).is_none());
+    }
+
+    #[test]
+    fn roast_controller_denies_when_opted_in_lock_poisoned() {
+        let roast = RoastController::new();
+        roast.set_opt_in("u1", true);
+        poison_mutex(&roast.opted_in_users);
+
+        assert!(!roast.can_roast("u1"));
+    }
+}
